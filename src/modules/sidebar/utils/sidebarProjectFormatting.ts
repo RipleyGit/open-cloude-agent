@@ -106,7 +106,8 @@ export const getAllSessions = (project: Project): SessionWithProvider[] => {
   return sessions;
 };
 
-const getProjectLastActivity = (project: Project): Date => {
+/** The newest session activity across a project's sessions; used to rank projects by recency. */
+export const getProjectLastActivity = (project: Project): Date => {
   const sessions = getAllSessions(project);
   if (sessions.length === 0) {
     return new Date(0);

@@ -3,8 +3,8 @@ import { Activity, Archive, Folder, MessageSquare, RotateCcw, Search, Trash2 } f
 import type { TFunction } from 'i18next';
 
 import { LLMProviderLogo, ScrollArea } from '@/shared/ui';
-import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
-import { formatCompactAge, getAllSessions } from '@/modules/sidebar/utils/sidebarProjectFormatting';
+import type { ArchivedProjectListItem, ArchivedSessionListItem, ConversationSearchResults, LLMProvider, Project, RecentConversationListItem, ReleaseInfo, SearchProgress, SessionWithProvider, SidebarProjectListProps, SidebarSearchMode } from '@/shared/types';
+import { formatCompactAge, getAllSessions, getProjectLastActivity } from '@/modules/sidebar/utils/sidebarProjectFormatting';
 import SidebarFooter from '@/modules/sidebar/SidebarFooter';
 import SidebarHeader from '@/modules/sidebar/SidebarHeader';
 import SidebarProjectList from '@/modules/sidebar/SidebarProjectList';
@@ -81,6 +81,52 @@ function groupArchivedSessionsByProject(sessions: ArchivedSessionListItem[]): Ar
   });
 }
 
+/**
+ * The project the "对话" (conversations) tab lists.
+ *
+ * The workspace's selected project when there is one; otherwise the project
+ * whose newest session is the most recent, so the tab stays populated instead
+ * of falling back to every project's sessions.
+ */
+export function pickConversationsProject(
+  selectedProject: Project | null,
+  projects: Project[],
+): Project | null {
+  if (selectedProject) {
+    return selectedProject;
+  }
+
+  let latest: Project | null = null;
+  let latestActivity = new Date(0);
+  for (const project of projects) {
+    const projectActivity = getProjectLastActivity(project);
+    if (projectActivity > latestActivity) {
+      latestActivity = projectActivity;
+      latest = project;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Shapes one project's sessions into the recent-conversation rows the tab
+ * renders, so the tab reuses the same row component as the workspace panel.
+ */
+function toConversationItems(
+  project: Project,
+  sessions: SessionWithProvider[],
+): RecentConversationListItem[] {
+  const projectDisplayName = project.displayName || project.projectId;
+  return sessions.map((session) => ({
+    sessionId: session.id,
+    provider: session.__provider ?? session.provider ?? ('claude' as LLMProvider),
+    projectId: project.projectId,
+    projectDisplayName,
+    sessionTitle: session.summary || session.name || '',
+    lastActivity: session.lastActivity ?? session.updated_at ?? session.createdAt ?? null,
+  }));
+}
+
 type SidebarContentProps = {
   isPWA: boolean;
   isMobile: boolean;
@@ -140,12 +186,6 @@ export default function SidebarContent({
   archivedSessions,
   archivedSessionsCount,
   isArchivedSessionsLoading,
-  recentConversations,
-  recentConversationsTotal,
-  recentConversationsHasMore,
-  isRecentConversationsLoading,
-  isLoadingMoreRecentConversations,
-  recentConversationsError,
   searchFilter,
   onSearchFilterChange,
   onClearSearchFilter,
@@ -155,8 +195,6 @@ export default function SidebarContent({
   isSearching,
   searchProgress,
   onRestoreArchivedProject,
-  onLoadMoreRecentConversations,
-  onRetryRecentConversations,
   onArchivedSessionClick,
   onRestoreArchivedSession,
   onDeleteArchivedSession,
@@ -183,6 +221,38 @@ export default function SidebarContent({
   const groupedArchivedSessions = groupArchivedSessionsByProject(archivedSessions);
   const visibleArchivedItemsCount = archivedProjects.length + archivedSessions.length;
   const isRenamingOnMobile = isMobile && projectListProps.activeRename !== null;
+
+  // The "对话" tab lists one project's sessions: the workspace's selection, or
+  // the most recently active project while nothing is selected. The rest of the
+  // tab's props come from that project's own session page rather than from the
+  // cross-project recent feed.
+  const conversationsProject = pickConversationsProject(
+    projectListProps.selectedProject,
+    projectListProps.projects,
+  );
+  const conversationsProjectSessions = conversationsProject
+    ? projectListProps.getProjectSessions(conversationsProject)
+    : [];
+  const conversationsItems = conversationsProject
+    ? toConversationItems(conversationsProject, conversationsProjectSessions)
+    : [];
+  const conversationsTotal = Number(
+    conversationsProject?.sessionMeta?.total ?? conversationsProjectSessions.length,
+  );
+  const conversationsHasMore = Boolean(conversationsProject?.sessionMeta?.hasMore);
+  const conversationsLoading = !conversationsProject
+    || !projectListProps.initialSessionsLoaded.has(conversationsProject.projectId);
+  const conversationsLoadingMore = conversationsProject
+    ? projectListProps.loadingMoreProjects.has(conversationsProject.projectId)
+    : false;
+
+  // A project's session page has no separate retry, so load-more doubles as the
+  // tab's recovery path; the tab reports no error state of its own.
+  const handleConversationsLoadMore = () => {
+    if (conversationsProject) {
+      projectListProps.onLoadMoreSessions(conversationsProject.projectId);
+    }
+  };
 
   return (
     <div
@@ -377,18 +447,18 @@ export default function SidebarContent({
           ) : null
         ) : searchMode === 'conversations' ? (
           <SidebarRecentConversations
-            conversations={recentConversations}
-            total={recentConversationsTotal}
-            hasMore={recentConversationsHasMore}
-            isLoading={isRecentConversationsLoading}
-            isLoadingMore={isLoadingMoreRecentConversations}
-            hasError={recentConversationsError}
+            conversations={conversationsItems}
+            total={conversationsTotal}
+            hasMore={conversationsHasMore}
+            isLoading={conversationsLoading}
+            isLoadingMore={conversationsLoadingMore}
+            hasError={false}
             selectedSession={projectListProps.selectedSession}
             currentTime={projectListProps.currentTime}
             sessionActions={projectListProps}
             onConversationSelect={onConversationResultClick}
-            onLoadMore={onLoadMoreRecentConversations}
-            onRetry={onRetryRecentConversations}
+            onLoadMore={handleConversationsLoadMore}
+            onRetry={handleConversationsLoadMore}
             t={t}
           />
         ) : searchMode === 'running' ? (
