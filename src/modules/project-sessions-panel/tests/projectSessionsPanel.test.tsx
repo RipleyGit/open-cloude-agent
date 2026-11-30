@@ -215,6 +215,47 @@ describe('ProjectSessionsList', () => {
     expect(screen.getAllByText('新建会话').length).toBeGreaterThan(0);
   });
 
+  it('renders sessions with the most recent activity first', () => {
+    const outOfOrderEntries: GlobalSessionEntry[] = [
+      {
+        ...mockEntries[1],
+        session: {
+          ...mockEntries[1].session,
+          id: 'older-session',
+          summary: 'Older activity',
+          lastActivity: '2026-11-04T09:30:00Z',
+        } as unknown as SessionWithProvider,
+      },
+      {
+        ...mockEntries[0],
+        session: {
+          ...mockEntries[0].session,
+          id: 'newer-session',
+          summary: 'Newer activity',
+          lastActivity: '2026-11-04T10:05:00Z',
+        } as unknown as SessionWithProvider,
+      },
+    ];
+
+    const { container } = render(
+      <ProjectSessionsList
+        entries={outOfOrderEntries}
+        total={outOfOrderEntries.length}
+        hasMore={false}
+        selectedSession={null}
+        activeSessions={new Set()}
+        backgroundSessionIds={new Set()}
+        isLoading={false}
+        onSessionSelect={vi.fn()}
+        onNewSession={vi.fn()}
+      />,
+    );
+
+    const rows = [...container.querySelectorAll<HTMLElement>('[data-session-row]')];
+    expect(rows[0]?.textContent).toContain('Newer activity');
+    expect(rows[1]?.textContent).toContain('Older activity');
+  });
+
   it('supports search filtering by session title and project name', () => {
     render(
       <ProjectSessionsList

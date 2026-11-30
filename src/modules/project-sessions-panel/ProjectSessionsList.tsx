@@ -34,6 +34,32 @@ type PendingDelete =
   | { kind: 'batch'; ids: string[]; title: string };
 
 /**
+ * Returns the timestamp used to rank a drawer row. Provider/session syncs
+ * update `lastActivity`; `createdAt` is the fallback for a newly discovered
+ * session that has not received an activity timestamp yet.
+ */
+function getSessionActivityTime(entry: GlobalSessionEntry): number {
+  const timestamp = entry.session.lastActivity || entry.session.createdAt;
+  if (!timestamp) {
+    return 0;
+  }
+
+  const time = Date.parse(timestamp);
+  return Number.isNaN(time) ? 0 : time;
+}
+
+/** Sorts newest activity first without mutating the hook-owned entries array. */
+function sortEntriesByActivity(entries: GlobalSessionEntry[]): GlobalSessionEntry[] {
+  return entries
+    .map((entry, index) => ({ entry, index }))
+    .sort((left, right) => (
+      getSessionActivityTime(right.entry) - getSessionActivityTime(left.entry)
+      || left.index - right.index
+    ))
+    .map(({ entry }) => entry);
+}
+
+/**
  * Renders the session rows across every project with search, rename, fork,
  * delete, bulk selection and load-more. Its rows share `SessionOptions` and
  * `SessionBulkToolbar` with the sidebar so the two lists stay in sync.
@@ -65,7 +91,7 @@ export default function ProjectSessionsList({
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  const rawEntries = entries;
+  const rawEntries = useMemo(() => sortEntriesByActivity(entries), [entries]);
   const totalCount = Number(total || rawEntries.length);
   const isSelecting = selectedSessionIds !== null;
 
