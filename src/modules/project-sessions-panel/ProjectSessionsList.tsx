@@ -1,15 +1,17 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { FolderPlus, MessageSquareDashed, Plus, RotateCw, Search, X } from 'lucide-react';
+import { MessageSquareDashed, Plus, RotateCw, Search, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
 import { Button, SessionBulkToolbar } from '@/shared/ui';
-import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
+import type { GlobalSessionEntry, LLMProvider, ProjectSession, SessionWithProvider } from '@/shared/types';
 import ProjectSessionDeleteModal from '@/modules/project-sessions-panel/ProjectSessionDeleteModal';
 import ProjectSessionRow from '@/modules/project-sessions-panel/ProjectSessionRow';
 
 type ProjectSessionsListProps = {
-  project: Project | null;
+  entries: GlobalSessionEntry[];
+  total: number;
+  hasMore: boolean;
   selectedSession: ProjectSession | null;
   activeSessions: ReadonlySet<string>;
   backgroundSessionIds: ReadonlySet<string>;
@@ -18,8 +20,10 @@ type ProjectSessionsListProps = {
   onSessionSelect: (session: SessionWithProvider) => void;
   onNewSession: () => void;
   onSessionDelete?: (sessionId: string) => void;
-  onLoadMoreSessions?: (projectId: string) => void;
+  onLoadMore?: () => void;
   onRenameSession?: (projectName: string, sessionId: string, summary: string, provider: LLMProvider) => void;
+  /** Reveals the sidebar project that owns a row; one handler per row because the list spans projects. */
+  onLocateProject?: (projectId: string) => void;
   onSessionItemClick?: () => void;
 };
 
@@ -30,12 +34,14 @@ type PendingDelete =
   | { kind: 'batch'; ids: string[]; title: string };
 
 /**
- * Renders the session items under the selected project with search, rename,
- * fork, delete, bulk selection and load-more. Its rows share `SessionOptions`
- * and `SessionBulkToolbar` with the sidebar so the two lists stay in sync.
+ * Renders the session rows across every project with search, rename, fork,
+ * delete, bulk selection and load-more. Its rows share `SessionOptions` and
+ * `SessionBulkToolbar` with the sidebar so the two lists stay in sync.
  */
 export default function ProjectSessionsList({
-  project,
+  entries,
+  total,
+  hasMore,
   selectedSession,
   activeSessions,
   backgroundSessionIds,
@@ -44,8 +50,9 @@ export default function ProjectSessionsList({
   onSessionSelect,
   onNewSession,
   onSessionDelete,
-  onLoadMoreSessions,
+  onLoadMore,
   onRenameSession,
+  onLocateProject,
   onSessionItemClick,
 }: ProjectSessionsListProps) {
   const { t } = useTranslation(['sidebar', 'common']);
@@ -58,20 +65,20 @@ export default function ProjectSessionsList({
   const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
   const [isLoadingMore, setIsLoadingMore] = useState(false);
 
-  const rawSessions = (project?.sessions ?? []) as SessionWithProvider[];
-  const sessionMeta = project?.sessionMeta;
-  const hasMore = Boolean(sessionMeta?.hasMore);
-  const totalCount = Number(sessionMeta?.total ?? rawSessions.length);
+  const rawEntries = entries;
+  const totalCount = Number(total || rawEntries.length);
   const isSelecting = selectedSessionIds !== null;
 
-  const filteredSessions = useMemo(() => {
-    if (!searchQuery.trim()) return rawSessions;
+  const filteredEntries = useMemo(() => {
+    if (!searchQuery.trim()) return rawEntries;
     const q = searchQuery.toLowerCase().trim();
-    return rawSessions.filter((s) => {
-      const summary = (s.summary || s.name || '').toLowerCase();
-      return summary.includes(q);
+    return rawEntries.filter((entry) => {
+      const { session, projectDisplayName } = entry;
+      const summary = (session.summary || session.name || '').toLowerCase();
+      const project = (projectDisplayName || '').toLowerCase();
+      return summary.includes(q) || project.includes(q);
     });
-  }, [rawSessions, searchQuery]);
+  }, [rawEntries, searchQuery]);
 
   // A session with a response in flight cannot be deleted, so it is not
   // selectable either; the row still renders, locked.
@@ -81,8 +88,8 @@ export default function ProjectSessionsList({
     [activeSessions, backgroundSessionIds],
   );
   const selectableSessionIds = useMemo(
-    () => filteredSessions.filter((s) => !isSessionRunning(s)).map((s) => s.id),
-    [filteredSessions, isSessionRunning],
+    () => filteredEntries.filter((entry) => !isSessionRunning(entry.session)).map((entry) => entry.session.id),
+    [filteredEntries, isSessionRunning],
   );
   // Re-derived from the selectable rows so a row that started running after it
   // was ticked drops out of the count and the ids the confirmation opens with.
@@ -113,10 +120,8 @@ export default function ProjectSessionsList({
   }, []);
 
   const handleSaveEditing = useCallback(
-    async (session: SessionWithProvider, newSummary: string) => {
-      if (!project) return;
+    async (session: SessionWithProvider, newSummary: string, projectName: string) => {
       const provider = (session.__provider || session.provider || 'claude') as LLMProvider;
-      const projectName = project.displayName || project.projectId;
 
       try {
         await api.renameSession(session.id, newSummary);
@@ -127,12 +132,11 @@ export default function ProjectSessionsList({
         setEditingSessionId(null);
       }
     },
-    [onRenameSession, project],
+    [onRenameSession],
   );
 
   const handleForkSession = useCallback(
-    async (session: SessionWithProvider) => {
-      if (!project) return;
+    async (session: SessionWithProvider, projectId: string) => {
       try {
         const response = await api.forkSession(session.id);
         const payload = await response.json();
@@ -142,7 +146,7 @@ export default function ProjectSessionsList({
             id: forkedSessionId,
             summary: payload.data.sessionName || session.summary,
             __provider: session.__provider,
-            __projectId: project.projectId,
+            __projectId: projectId,
           } as SessionWithProvider);
           onSessionItemClick?.();
         }
@@ -150,7 +154,7 @@ export default function ProjectSessionsList({
         console.error('Failed to fork session:', err);
       }
     },
-    [onSessionItemClick, onSessionSelect, project],
+    [onSessionItemClick, onSessionSelect],
   );
 
   const handleConfirmDelete = useCallback(
@@ -180,14 +184,14 @@ export default function ProjectSessionsList({
   );
 
   const handleLoadMore = useCallback(async () => {
-    if (!project || isLoadingMore || !onLoadMoreSessions) return;
+    if (isLoadingMore || !onLoadMore) return;
     setIsLoadingMore(true);
     try {
-      await onLoadMoreSessions(project.projectId);
+      await onLoadMore();
     } finally {
       setIsLoadingMore(false);
     }
-  }, [isLoadingMore, onLoadMoreSessions, project]);
+  }, [isLoadingMore, onLoadMore]);
 
   const toggleSessionSelected = useCallback((sessionId: string) => {
     setSelectedSessionIds((prev) => {
@@ -202,18 +206,8 @@ export default function ProjectSessionsList({
     });
   }, []);
 
-  if (!project) {
-    return (
-      <div className="flex flex-1 flex-col items-center justify-center p-6 text-center text-muted-foreground">
-        <FolderPlus className="mb-2 h-8 w-8 opacity-40 text-muted-foreground" />
-        <p className="text-xs font-medium text-foreground">未选择项目</p>
-        <p className="mt-1 text-[11px]">请在左侧项目列表中选择一个项目以查看其下会话</p>
-      </div>
-    );
-  }
-
   const showBulkToolbar =
-    isSelecting || (isLoading === false && rawSessions.length > 0);
+    isSelecting || (isLoading === false && rawEntries.length > 0);
 
   return (
     <div className="flex flex-1 flex-col min-h-0">
@@ -225,7 +219,7 @@ export default function ProjectSessionsList({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索当前项目会话..."
+            placeholder="搜索会话或项目..."
             className="h-7.5 w-full rounded-md border border-input bg-muted/40 pl-8 pr-7 text-xs placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           />
           {searchQuery && (
@@ -270,42 +264,48 @@ export default function ProjectSessionsList({
 
       {/* Session Items List */}
       <div className="flex-1 overflow-y-auto min-h-0 p-2 space-y-1">
-        {isLoading && rawSessions.length === 0 ? (
+        {isLoading && rawEntries.length === 0 ? (
           <div className="space-y-2 p-1">
             {Array.from({ length: 4 }).map((_, idx) => (
               <div key={idx} className="h-10 rounded-md bg-muted/30 animate-pulse" />
             ))}
           </div>
-        ) : filteredSessions.length > 0 ? (
+        ) : filteredEntries.length > 0 ? (
           <>
-            {filteredSessions.map((session) => (
+            {filteredEntries.map((entry) => (
               <ProjectSessionRow
-                key={session.id}
-                session={session}
-                project={project}
-                isSelected={selectedSession?.id === session.id}
-                isProcessing={isSessionRunning(session)}
-                hasBackgroundWork={backgroundSessionIds.has(session.id)}
-                hasAttention={attentionSessionIds.has(session.id)}
-                isEditing={editingSessionId === session.id}
+                key={entry.session.id}
+                session={entry.session}
+                projectId={entry.projectId}
+                projectDisplayName={entry.projectDisplayName}
+                isSelected={selectedSession?.id === entry.session.id}
+                isProcessing={isSessionRunning(entry.session)}
+                hasBackgroundWork={backgroundSessionIds.has(entry.session.id)}
+                hasAttention={attentionSessionIds.has(entry.session.id)}
+                isEditing={editingSessionId === entry.session.id}
                 renameDraft={renameDraft}
                 onRenameDraftChange={setRenameDraft}
-                onStartEditing={(projectId, sessionId, initialName) => handleStartEditing(session)}
+                onStartEditing={() => handleStartEditing(entry.session)}
                 onCancelEditing={handleCancelEditing}
-                onSaveEditing={(projectName, sessionId, summary, provider) =>
-                  handleSaveEditing(session, summary)
+                onSaveEditing={(projectName, _sessionId, summary, _provider) =>
+                  handleSaveEditing(entry.session, summary, projectName)
                 }
                 onSelect={() => {
-                  onSessionSelect(session);
+                  onSessionSelect(entry.session);
                   onSessionItemClick?.();
                 }}
                 onDeleteSession={(sessionId, sessionTitle) =>
                   setPendingDelete({ kind: 'single', id: sessionId, title: sessionTitle })
                 }
-                onFork={() => handleForkSession(session)}
+                onFork={() => handleForkSession(entry.session, entry.projectId ?? '')}
+                onLocateProject={
+                  entry.projectId && onLocateProject
+                    ? () => onLocateProject(entry.projectId as string)
+                    : undefined
+                }
                 isSelecting={isSelecting}
-                isChecked={checkedSessionIds.has(session.id)}
-                onToggleSelected={() => toggleSessionSelected(session.id)}
+                isChecked={checkedSessionIds.has(entry.session.id)}
+                onToggleSelected={() => toggleSessionSelected(entry.session.id)}
                 t={t}
               />
             ))}
@@ -323,7 +323,7 @@ export default function ProjectSessionsList({
                   <span>
                     {isLoadingMore
                       ? '加载中...'
-                      : `加载更多 (${rawSessions.length}/${totalCount})`}
+                      : `加载更多 (${rawEntries.length}/${totalCount})`}
                   </span>
                 </Button>
               </div>
@@ -369,7 +369,7 @@ export default function ProjectSessionsList({
           <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
             <MessageSquareDashed className="mb-2 h-7 w-7 opacity-40 text-muted-foreground" />
             <p className="text-xs font-medium text-foreground">暂无会话</p>
-            <p className="mt-1 text-[11px]">当前项目还没有会话记录</p>
+            <p className="mt-1 text-[11px]">还没有会话记录</p>
             <Button
               variant="outline"
               size="sm"

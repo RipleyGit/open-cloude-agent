@@ -1,12 +1,11 @@
 import { memo } from 'react';
 import type { KeyboardEvent } from 'react';
-import { CheckSquare, Loader2, Square } from 'lucide-react';
+import { CheckSquare, Crosshair, Loader2, Square } from 'lucide-react';
 import type { TFunction } from 'i18next';
 
 import { LLMProviderLogo, SessionOptions } from '@/shared/ui';
 import { cn } from '@/shared/utils';
-import { PROVIDER_LABELS } from '@/shared/constants';
-import type { LLMProvider, Project, SessionWithProvider } from '@/shared/types';
+import type { LLMProvider, SessionWithProvider } from '@/shared/types';
 
 function formatRelativeTime(dateString: string | null | undefined): string {
   if (!dateString) return '';
@@ -25,8 +24,10 @@ function formatRelativeTime(dateString: string | null | undefined): string {
 
 type ProjectSessionRowProps = {
   session: SessionWithProvider;
-  /** The owning project, so the shared SessionOptions menu can key rename/delete by projectId. */
-  project: Project;
+  /** The owning project's DB id, so the shared SessionOptions menu can key rename/delete by projectId. */
+  projectId: string | null;
+  /** The owning project's display name, shown as the row's project label. Null when the session outlived its project. */
+  projectDisplayName: string | null;
   isSelected: boolean;
   isProcessing: boolean;
   hasBackgroundWork: boolean;
@@ -40,6 +41,8 @@ type ProjectSessionRowProps = {
   onSelect: () => void;
   onDeleteSession: (sessionId: string, sessionTitle: string) => void;
   onFork?: () => void;
+  /** Reveals the owning project in the sidebar; shown per row because the list now spans projects. */
+  onLocateProject?: () => void;
   /** Bulk-selection mode: the row acts as a checkbox and hides its options menu. */
   isSelecting: boolean;
   isChecked: boolean;
@@ -51,10 +54,14 @@ type ProjectSessionRowProps = {
  * Single session row in the project sessions panel list. Its trailing controls
  * are the shared `SessionOptions` (⋯ menu: rename/copy id/fork/delete), the
  * same component the sidebar rows render, so the two lists cannot drift.
+ *
+ * Rows also show the project that owns them, because the panel lists sessions
+ * from every project rather than one.
  */
 function ProjectSessionRow({
   session,
-  project,
+  projectId,
+  projectDisplayName,
   isSelected,
   isProcessing,
   hasBackgroundWork,
@@ -68,6 +75,7 @@ function ProjectSessionRow({
   onSelect,
   onDeleteSession,
   onFork,
+  onLocateProject,
   isSelecting,
   isChecked,
   onToggleSelected,
@@ -76,7 +84,6 @@ function ProjectSessionRow({
   const provider = (session.__provider || session.provider || 'claude') as LLMProvider;
   const timeFormatted = formatRelativeTime(session.lastActivity || session.createdAt);
   const title = session.summary || session.name || '未命名会话';
-  const providerLabel = PROVIDER_LABELS[provider];
 
   // A running session cannot be deleted or ticked; the row still renders,
   // locked, instead of disappearing mid-selection.
@@ -110,7 +117,7 @@ function ProjectSessionRow({
       onClick={isEditing ? undefined : (isSelecting ? (isSelectable ? onToggleSelected : undefined) : onSelect)}
       onKeyDown={isSelecting ? handleSelectionKeyDown : undefined}
       onDoubleClick={isSelecting || isEditing ? undefined : () =>
-        onStartEditing(project.projectId, session.id, title)}
+        onStartEditing(projectId ?? '', session.id, title)}
       className={cn(
         'group relative flex items-center gap-1.5 rounded-md p-2 text-xs transition-colors border',
         isSelecting ? 'cursor-pointer' : 'cursor-pointer',
@@ -143,10 +150,32 @@ function ProjectSessionRow({
           className="flex items-center gap-1 flex-shrink-0"
           onClick={(event) => event.stopPropagation()}
         >
+          {projectDisplayName && (
+            <span
+              className="max-w-[88px] truncate rounded bg-muted/70 px-1 py-0.5 text-[10px] text-muted-foreground/80"
+              title={projectDisplayName}
+            >
+              {projectDisplayName}
+            </span>
+          )}
           {timeFormatted && !isEditing && (
             <span className="text-[10px] text-muted-foreground/70 font-mono group-hover:hidden">
               {timeFormatted}
             </span>
+          )}
+          {onLocateProject && !isEditing && (
+            <button
+              type="button"
+              onClick={onLocateProject}
+              title="定位所在项目"
+              aria-label="定位所在项目"
+              className={cn(
+                'rounded p-0.5 text-muted-foreground/60 hover:text-foreground',
+                'opacity-0 group-hover:opacity-100 focus-visible:opacity-100',
+              )}
+            >
+              <Crosshair className="h-3 w-3" />
+            </button>
           )}
           <SessionOptions
             className={cn(
@@ -156,7 +185,7 @@ function ProjectSessionRow({
             sessionId={session.id}
             sessionName={title}
             provider={provider}
-            projectId={project.projectId}
+            projectId={projectId}
             isProcessing={isProcessing}
             isEditing={isEditing}
             renameDraft={renameDraft}

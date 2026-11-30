@@ -1129,23 +1129,29 @@ export function useProjectsState({
   const handleSessionSelect = useCallback(
     (session: ProjectSession) => {
       clearSessionAttention(session.id);
+
+      const sessionProjectId = session.__projectId;
+      const currentProjectId = selectedProject?.projectId;
+
+      // A session picked from the panel's all-project list can belong to a
+      // different project than the workspace has open, so switch to the owning
+      // project first; otherwise the header and document title keep naming the
+      // old one while the chat shows the new session.
+      const sessionProject = sessionProjectId
+        ? projectsRef.current.find((candidate) => candidate.projectId === sessionProjectId)
+        : undefined;
+      if (sessionProject && sessionProject.projectId !== currentProjectId) {
+        setSelectedProject(sessionProject);
+      }
+
       setSelectedSession(session);
 
       if (activeTab === 'tasks' || activeTab === 'browser') {
         setActiveTab('chat');
       }
 
-      if (isMobile) {
-        // Sessions are tagged with the owning project's DB `projectId` when
-        // picked from the sidebar (see useSidebarController); compare against
-        // the current selection's `projectId` so we know whether to collapse
-        // the sidebar after navigation.
-        const sessionProjectId = session.__projectId;
-        const currentProjectId = selectedProject?.projectId;
-
-        if (sessionProjectId !== currentProjectId) {
-          setSidebarOpen(false);
-        }
+      if (isMobile && sessionProjectId !== currentProjectId) {
+        setSidebarOpen(false);
       }
 
       navigate(`/session/${session.id}`);

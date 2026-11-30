@@ -1,32 +1,29 @@
-import { Crosshair, MessageCircleMore, Pin, X } from 'lucide-react';
+import { MessageCircleMore, Pin, X } from 'lucide-react';
 
 import { Badge, Button } from '@/shared/ui';
 
 type ProjectSessionsHeaderProps = {
-  projectName?: string | null;
   sessionCount: number;
   /** Lit pin keeps the panel docked and expanded; a dim pin leaves it collapsed. */
   isPinned: boolean;
   onTogglePin: () => void;
-  /** Sends the user to the project behind the selected session: the sidebar
-   * expands that project's card and scrolls it into view. */
-  onLocateProject: () => void;
   /** Closes the panel. The desktop panel is docked rather than modal, so it
    * needs its own dismiss control instead of a backdrop to click. */
   onClose: () => void;
 };
 
 /**
- * Header of the project sessions panel: title, project name, session count,
- * the locate-project button, the close button and the pin toggle. The
- * new-session button lives at the foot of the list.
+ * Header of the project sessions panel: title, session count, the close button
+ * and the pin toggle. The new-session button lives at the foot of the list.
+ *
+ * The panel lists sessions from every project, so there is no single project
+ * name here — each row shows the project it belongs to, and "locate project"
+ * is a per-row action next to that label.
  */
 export default function ProjectSessionsHeader({
-  projectName,
   sessionCount,
   isPinned,
   onTogglePin,
-  onLocateProject,
   onClose,
 }: ProjectSessionsHeaderProps) {
   return (
@@ -36,27 +33,12 @@ export default function ProjectSessionsHeader({
         <span className="font-semibold text-sm text-foreground truncate">
           会话列表
         </span>
-        {projectName && (
-          <span className="text-xs text-muted-foreground truncate max-w-[90px]" title={projectName}>
-            {projectName}
-          </span>
-        )}
         <Badge variant="secondary" className="text-[10px] px-1.5 py-0 font-mono h-4">
           {sessionCount}
         </Badge>
       </div>
 
       <div className="flex flex-shrink-0 items-center gap-1">
-        <Button
-          variant="ghost"
-          size="icon"
-          onClick={onLocateProject}
-          aria-label="定位当前项目"
-          className="h-7 w-7 text-muted-foreground hover:text-foreground"
-          title="定位当前项目"
-        >
-          <Crosshair className="h-3.5 w-3.5" />
-        </Button>
         <Button
           variant="ghost"
           size="icon"

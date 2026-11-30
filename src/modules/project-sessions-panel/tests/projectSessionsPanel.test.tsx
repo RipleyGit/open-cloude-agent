@@ -7,7 +7,7 @@ import ProjectSessionsHeader from '@/modules/project-sessions-panel/ProjectSessi
 import ProjectSessionsList from '@/modules/project-sessions-panel/ProjectSessionsList';
 import ProjectSessionsPanel from '@/modules/project-sessions-panel/ProjectSessionsPanel';
 import ProjectSessionRow from '@/modules/project-sessions-panel/ProjectSessionRow';
-import type { Project, SessionWithProvider } from '@/shared/types';
+import type { GlobalSessionEntry, SessionWithProvider } from '@/shared/types';
 
 // The panel branches on viewport width: docked column on desktop, drawer on
 // mobile. Mutable so each suite can pick the form it is covering.
@@ -18,13 +18,45 @@ vi.mock('@/shared/hooks/useDeviceSettings', () => ({
 
 // Session delete inside the list resolves through the real `api` module; stub it
 // so the hard-delete/archive buttons in the confirm modal settle the promise.
+//
+// The panel now lists sessions from every project, so its rows come from the
+// recent-sessions feed rather than from a Project object. The stub returns
+// whatever rows the current suite put in `recentConversations`, read at response
+// time so a suite can set them just before it renders.
+const recentConversations = vi.hoisted(() => ({
+  rows: [] as Array<{
+    sessionId: string;
+    provider: string;
+    projectId: string | null;
+    projectDisplayName: string;
+    sessionTitle: string;
+    lastActivity: string | null;
+  }>,
+}));
+
 vi.mock('@/shared/api', () => ({
   api: {
     deleteSession: vi.fn(() => Promise.resolve({ ok: true })),
     renameSession: vi.fn(),
     forkSession: vi.fn(() => Promise.resolve({ ok: true, json: async () => ({ data: {} }) })),
+    recentConversations: vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: async () => ({
+          data: {
+            conversations: recentConversations.rows,
+            total: recentConversations.rows.length,
+            hasMore: false,
+          },
+        }),
+      }),
+    ),
   },
 }));
+
+afterEach(() => {
+  recentConversations.rows = [];
+});
 
 vi.mock('@/shared/context/SessionProtectionContext', () => ({
   useBusySessionIdSet: () => new Set<string>(),
@@ -56,24 +88,20 @@ vi.mock('@/shared/ui/SessionOptions', () => ({
 }));
 
 describe('ProjectSessionsHeader', () => {
-  it('renders project name, session count, a close button and the pin', () => {
+  it('renders the session count, a close button and the pin', () => {
     const onTogglePin = vi.fn();
     const onClose = vi.fn();
-    const onLocateProject = vi.fn();
 
     render(
       <ProjectSessionsHeader
-        projectName="DemoProject"
         sessionCount={5}
         isPinned
         onTogglePin={onTogglePin}
-        onLocateProject={onLocateProject}
         onClose={onClose}
       />,
     );
 
     expect(screen.getByText('会话列表')).toBeDefined();
-    expect(screen.getByText('DemoProject')).toBeDefined();
     expect(screen.getByText('5')).toBeDefined();
 
     // The new-session button moved to the foot of the list; the close button
@@ -83,20 +111,18 @@ describe('ProjectSessionsHeader', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(screen.getByTitle('取消固定（收起会话列表）')).toBeDefined();
 
-    // The locate button jumps to the project behind the selected session.
-    fireEvent.click(screen.getByTitle('定位当前项目'));
-    expect(onLocateProject).toHaveBeenCalledTimes(1);
+    // The list spans every project, so there is no single project to locate from
+    // the header — "locate project" is a per-row action beside its label.
+    expect(screen.queryByTitle('定位当前项目')).toBeNull();
   });
 
   it('toggles the pin', () => {
     const onTogglePin = vi.fn();
     render(
       <ProjectSessionsHeader
-        projectName="DemoProject"
         sessionCount={0}
         isPinned={false}
         onTogglePin={onTogglePin}
-        onLocateProject={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -110,11 +136,9 @@ describe('ProjectSessionsHeader', () => {
 
     const { rerender } = render(
       <ProjectSessionsHeader
-        projectName="DemoProject"
         sessionCount={0}
         isPinned={false}
         onTogglePin={vi.fn()}
-        onLocateProject={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -124,11 +148,9 @@ describe('ProjectSessionsHeader', () => {
 
     rerender(
       <ProjectSessionsHeader
-        projectName="DemoProject"
         sessionCount={0}
         isPinned
         onTogglePin={vi.fn()}
-        onLocateProject={vi.fn()}
         onClose={vi.fn()}
       />,
     );
@@ -139,35 +161,40 @@ describe('ProjectSessionsHeader', () => {
 });
 
 describe('ProjectSessionsList', () => {
-  const mockProject: Project = {
-    projectId: 'proj-1',
-    displayName: 'My Workspace',
-    fullPath: '/path/to/workspace',
-    sessions: [
-      {
+  const mockEntries: GlobalSessionEntry[] = [
+    {
+      session: {
         id: 'sess-1',
         summary: 'Fix authentication bug',
         __provider: 'claude',
         createdAt: '2026-11-04T10:00:00Z',
         lastActivity: '2026-11-04T10:05:00Z',
       } as unknown as SessionWithProvider,
-      {
+      projectId: 'proj-1',
+      projectDisplayName: 'My Workspace',
+    },
+    {
+      session: {
         id: 'sess-2',
         summary: 'Add dark mode theme',
         __provider: 'agy',
         createdAt: '2026-11-04T09:00:00Z',
         lastActivity: '2026-11-04T09:30:00Z',
       } as unknown as SessionWithProvider,
-    ],
-  };
+      projectId: 'proj-2',
+      projectDisplayName: 'Design Tools',
+    },
+  ];
 
-  it('renders session items, the bulk-select entry and a bottom new-session button', () => {
+  it('renders session items with their project labels, the bulk-select entry and a bottom new-session button', () => {
     const onSelect = vi.fn();
     const onNew = vi.fn();
 
     render(
       <ProjectSessionsList
-        project={mockProject}
+        entries={mockEntries}
+        total={mockEntries.length}
+        hasMore={false}
         selectedSession={null}
         activeSessions={new Set()}
         backgroundSessionIds={new Set()}
@@ -179,16 +206,21 @@ describe('ProjectSessionsList', () => {
 
     expect(screen.getByText('Fix authentication bug')).toBeDefined();
     expect(screen.getByText('Add dark mode theme')).toBeDefined();
+    // The list spans every project, so each row shows the project it belongs to.
+    expect(screen.getByText('My Workspace')).toBeDefined();
+    expect(screen.getByText('Design Tools')).toBeDefined();
     // Shared bulk-select toolbar entry (same key the sidebar renders).
     expect(screen.getByText('sessions.select')).toBeDefined();
     // Bottom new-session button is the list's primary entry now.
     expect(screen.getAllByText('新建会话').length).toBeGreaterThan(0);
   });
 
-  it('supports search filtering', () => {
+  it('supports search filtering by session title and project name', () => {
     render(
       <ProjectSessionsList
-        project={mockProject}
+        entries={mockEntries}
+        total={mockEntries.length}
+        hasMore={false}
         selectedSession={null}
         activeSessions={new Set()}
         backgroundSessionIds={new Set()}
@@ -198,11 +230,17 @@ describe('ProjectSessionsList', () => {
       />,
     );
 
-    const searchInput = screen.getByPlaceholderText('搜索当前项目会话...');
+    const searchInput = screen.getByPlaceholderText('搜索会话或项目...');
     fireEvent.change(searchInput, { target: { value: 'authentication' } });
 
     expect(screen.getByText('Fix authentication bug')).toBeDefined();
     expect(screen.queryByText('Add dark mode theme')).toBeNull();
+
+    // Searching a project name keeps that project's rows.
+    fireEvent.change(searchInput, { target: { value: 'design tools' } });
+
+    expect(screen.queryByText('Fix authentication bug')).toBeNull();
+    expect(screen.getByText('Add dark mode theme')).toBeDefined();
   });
 
   it('enters selection mode, selects all, and deletes the selection', async () => {
@@ -210,7 +248,9 @@ describe('ProjectSessionsList', () => {
     const onSessionDelete = vi.fn();
     render(
       <ProjectSessionsList
-        project={mockProject}
+        entries={mockEntries}
+        total={mockEntries.length}
+        hasMore={false}
         selectedSession={null}
         activeSessions={new Set()}
         backgroundSessionIds={new Set()}
@@ -236,10 +276,12 @@ describe('ProjectSessionsList', () => {
     expect(onSessionDelete).toHaveBeenCalledWith('sess-2');
   });
 
-  it('renders empty state when no project is selected', () => {
+  it('renders the empty state when there are no sessions', () => {
     render(
       <ProjectSessionsList
-        project={null}
+        entries={[]}
+        total={0}
+        hasMore={false}
         selectedSession={null}
         activeSessions={new Set()}
         backgroundSessionIds={new Set()}
@@ -249,7 +291,7 @@ describe('ProjectSessionsList', () => {
       />,
     );
 
-    expect(screen.getByText('未选择项目')).toBeDefined();
+    expect(screen.getByText('暂无会话')).toBeDefined();
   });
 });
 
@@ -261,19 +303,15 @@ describe('ProjectSessionRow', () => {
     createdAt: '2026-11-04T10:00:00Z',
     lastActivity: '2026-11-04T10:00:00Z',
   } as unknown as SessionWithProvider;
-  const project = {
-    projectId: 'p1',
-    displayName: 'Demo',
-    fullPath: '/demo',
-  } as unknown as Project;
 
-  it('selects session on click and wires the shared options menu', () => {
+  it('selects session on click, shows its project label and wires the shared options menu', () => {
     const onSelect = vi.fn();
     recordedSessionOptionsProps.length = 0;
     render(
       <ProjectSessionRow
         session={session}
-        project={project}
+        projectId="p1"
+        projectDisplayName="Demo"
         isSelected={false}
         isProcessing={false}
         hasBackgroundWork={false}
@@ -296,11 +334,45 @@ describe('ProjectSessionRow', () => {
     fireEvent.click(screen.getByText('Refactor parser'));
     expect(onSelect).toHaveBeenCalledTimes(1);
 
+    // The row carries the project it belongs to, since the list spans projects.
+    expect(screen.getByText('Demo')).toBeDefined();
+
     // The shared ⋯ menu is rendered with this row's session/provider/project.
     expect(recordedSessionOptionsProps).toHaveLength(1);
     expect(recordedSessionOptionsProps[0].sessionId).toBe('s-1');
     expect(recordedSessionOptionsProps[0].provider).toBe('claude');
     expect(recordedSessionOptionsProps[0].projectId).toBe('p1');
+  });
+
+  it('locates its own project from the row, not from the header', () => {
+    const onLocateProject = vi.fn();
+    render(
+      <ProjectSessionRow
+        session={session}
+        projectId="p1"
+        projectDisplayName="Demo"
+        isSelected={false}
+        isProcessing={false}
+        hasBackgroundWork={false}
+        hasAttention={false}
+        isEditing={false}
+        renameDraft=""
+        onRenameDraftChange={vi.fn()}
+        onStartEditing={vi.fn()}
+        onCancelEditing={vi.fn()}
+        onSaveEditing={vi.fn()}
+        onSelect={vi.fn()}
+        onDeleteSession={vi.fn()}
+        onLocateProject={onLocateProject}
+        isSelecting={false}
+        isChecked={false}
+        onToggleSelected={vi.fn()}
+        t={((key: string) => key) as never}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle('定位所在项目'));
+    expect(onLocateProject).toHaveBeenCalledTimes(1);
   });
 
   it('acts as a checkbox and hides the options menu while selecting', () => {
@@ -309,7 +381,8 @@ describe('ProjectSessionRow', () => {
     render(
       <ProjectSessionRow
         session={session}
-        project={project}
+        projectId="p1"
+        projectDisplayName="Demo"
         isSelected={false}
         isProcessing={false}
         hasBackgroundWork={false}
@@ -429,7 +502,6 @@ describe('ProjectSessionsHandle', () => {
 
 describe('ProjectSessionsPanel', () => {
   const panelProps = {
-    project: null,
     selectedSession: null,
     onSessionSelect: vi.fn(),
     onNewSession: vi.fn(),
@@ -585,33 +657,28 @@ describe('ProjectSessionsPanel', () => {
       sidebar.remove();
     });
 
-    it('closes an unpinned panel when a session is picked, and closes on Escape', () => {
+    it('closes an unpinned panel when a session is picked, and closes on Escape', async () => {
       const onSessionSelect = vi.fn();
-      const project = {
-        projectId: 'p1',
-        displayName: 'Demo',
-        fullPath: '/demo',
-        sessions: [
-          {
-            id: 's1',
-            summary: 'Refactor parser',
-            __provider: 'claude',
-            createdAt: '2026-11-04T10:00:00Z',
-            lastActivity: '2026-11-04T10:00:00Z',
-          },
-        ],
-      } as unknown as Project;
+      recentConversations.rows = [
+        {
+          sessionId: 's1',
+          provider: 'claude',
+          projectId: 'p1',
+          projectDisplayName: 'Demo',
+          sessionTitle: 'Refactor parser',
+          lastActivity: '2026-11-04T10:00:00Z',
+        },
+      ];
 
       render(
         <ProjectSessionsPanel
           {...panelProps}
-          project={project}
           onSessionSelect={onSessionSelect}
         />,
       );
 
       fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
-      fireEvent.click(screen.getByText('Refactor parser'));
+      fireEvent.click(await screen.findByText('Refactor parser'));
 
       expect(onSessionSelect).toHaveBeenCalledTimes(1);
       // Unpinned: picking a session is the panel's primary action, so the
@@ -621,27 +688,22 @@ describe('ProjectSessionsPanel', () => {
       expect(screen.getByRole('button', { name: '展开会话列表' })).toBeDefined();
     });
 
-    it('keeps a pinned panel open when a session is picked, and closes on Escape', () => {
+    it('keeps a pinned panel open when a session is picked, and closes on Escape', async () => {
       const onSessionSelect = vi.fn();
-      const project = {
-        projectId: 'p1',
-        displayName: 'Demo',
-        fullPath: '/demo',
-        sessions: [
-          {
-            id: 's1',
-            summary: 'Refactor parser',
-            __provider: 'claude',
-            createdAt: '2026-11-04T10:00:00Z',
-            lastActivity: '2026-11-04T10:00:00Z',
-          },
-        ],
-      } as unknown as Project;
+      recentConversations.rows = [
+        {
+          sessionId: 's1',
+          provider: 'claude',
+          projectId: 'p1',
+          projectDisplayName: 'Demo',
+          sessionTitle: 'Refactor parser',
+          lastActivity: '2026-11-04T10:00:00Z',
+        },
+      ];
 
       render(
         <ProjectSessionsPanel
           {...panelProps}
-          project={project}
           onSessionSelect={onSessionSelect}
         />,
       );
@@ -650,7 +712,7 @@ describe('ProjectSessionsPanel', () => {
       // Pin the panel so it stays open across session switches.
       fireEvent.click(screen.getByTitle('固定（常驻显示会话列表）'));
 
-      fireEvent.click(screen.getByText('Refactor parser'));
+      fireEvent.click(await screen.findByText('Refactor parser'));
       expect(onSessionSelect).toHaveBeenCalledTimes(1);
       // Pinned: the panel stays open after a session is picked.
       expect(screen.getByRole('complementary', { name: '项目会话列表' })).toBeDefined();
@@ -677,16 +739,30 @@ describe('ProjectSessionsPanel', () => {
       expect(screen.getByRole('button', { name: '展开会话列表' })).toBeDefined();
     });
 
-    it('locates the project and stays docked beside the sidebar', () => {
+    it('locates the row\'s project and stays docked beside the sidebar', async () => {
       // Locating a project is a look, not a dismissal: the panel is docked next
       // to the sidebar it just revealed, so it stays open for further switching.
       const onLocateProject = vi.fn();
+      recentConversations.rows = [
+        {
+          sessionId: 's1',
+          provider: 'claude',
+          projectId: 'p1',
+          projectDisplayName: 'Demo',
+          sessionTitle: 'Refactor parser',
+          lastActivity: '2026-11-04T10:00:00Z',
+        },
+      ];
+
       render(<ProjectSessionsPanel {...panelProps} onLocateProject={onLocateProject} />);
 
       fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
-      fireEvent.click(screen.getByTitle('定位当前项目'));
+      // The locate action moved to the row: the list spans projects, so the
+      // header can no longer name a single one.
+      fireEvent.click(await screen.findByTitle('定位所在项目'));
 
       expect(onLocateProject).toHaveBeenCalledTimes(1);
+      expect(onLocateProject).toHaveBeenCalledWith('p1');
       expect(screen.getByRole('complementary', { name: '项目会话列表' })).toBeDefined();
     });
   });
@@ -797,18 +873,29 @@ describe('ProjectSessionsPanel', () => {
       expect(screen.queryByRole('complementary', { name: '项目会话列表' })).toBeNull();
     });
 
-    it('closes the drawer after locating the project, uncovering the sidebar', () => {
+    it('closes the drawer after locating the project, uncovering the sidebar', async () => {
       // On mobile the drawer covers the whole window, so the sidebar it just
       // revealed would sit underneath it: the drawer steps aside instead.
       deviceSettings.isMobile = true;
       const onLocateProject = vi.fn();
+      recentConversations.rows = [
+        {
+          sessionId: 's1',
+          provider: 'claude',
+          projectId: 'p1',
+          projectDisplayName: 'Demo',
+          sessionTitle: 'Refactor parser',
+          lastActivity: '2026-11-04T10:00:00Z',
+        },
+      ];
 
       render(<ProjectSessionsPanel {...panelProps} onLocateProject={onLocateProject} />);
 
       fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
-      fireEvent.click(screen.getByTitle('定位当前项目'));
+      fireEvent.click(await screen.findByTitle('定位所在项目'));
 
       expect(onLocateProject).toHaveBeenCalledTimes(1);
+      expect(onLocateProject).toHaveBeenCalledWith('p1');
       expect(screen.queryByRole('complementary', { name: '项目会话列表' })).toBeNull();
       expect(screen.getByRole('button', { name: '展开会话列表' })).toBeDefined();
     });
@@ -822,34 +909,30 @@ describe('ProjectSessionsPanel', () => {
       const { waitFor } = await import('@testing-library/react');
 
       const onSessionDelete = vi.fn();
-      const project = {
-        projectId: 'p1',
-        displayName: 'Demo',
-        fullPath: '/demo',
-        sessions: [
-          {
-            id: 's1',
-            summary: 'Refactor parser',
-            __provider: 'claude',
-            createdAt: '2026-11-04T10:00:00Z',
-            lastActivity: '2026-11-04T10:00:00Z',
-          },
-        ],
-      } as unknown as Project;
+      recentConversations.rows = [
+        {
+          sessionId: 's1',
+          provider: 'claude',
+          projectId: 'p1',
+          projectDisplayName: 'Demo',
+          sessionTitle: 'Refactor parser',
+          lastActivity: '2026-11-04T10:00:00Z',
+        },
+      ];
 
       render(
         <ProjectSessionsPanel
           {...panelProps}
-          project={project}
           onSessionDelete={onSessionDelete}
         />,
       );
 
       // Open the unpinned drawer and reach the confirm dialog through bulk delete.
+      // The toolbar only appears once the feed has loaded its rows.
       fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
-      fireEvent.click(screen.getByText('sessions.select'));
-      fireEvent.click(screen.getByText('sessions.selectAll'));
-      fireEvent.click(screen.getByText('sessions.deleteSelected:count=1'));
+      fireEvent.click(await screen.findByText('sessions.select'));
+      fireEvent.click(await screen.findByText('sessions.selectAll'));
+      fireEvent.click(await screen.findByText('sessions.deleteSelected:count=1'));
 
       const confirm = screen.getByText('彻底删除 (不可恢复)');
       fireEvent.pointerDown(confirm);

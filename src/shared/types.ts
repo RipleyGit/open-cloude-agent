@@ -1707,6 +1707,21 @@ export type RecentConversationListItem = Pick<
 >;
 
 /**
+ * One row of a session list that spans every project: the session plus the
+ * project that owns it.
+ *
+ * The docked workspace session panel lists sessions across all projects, so a
+ * single `project` prop cannot name them — each row has to carry its own
+ * project identity. `projectId` and `projectDisplayName` are nullable because a
+ * session can outlive the project that created it.
+ */
+export type GlobalSessionEntry = {
+  session: SessionWithProvider;
+  projectId: string | null;
+  projectDisplayName: string | null;
+};
+
+/**
  * The rename the sidebar currently has open, if any.
  *
  * One value rather than two id/draft pairs, so a project and a session cannot

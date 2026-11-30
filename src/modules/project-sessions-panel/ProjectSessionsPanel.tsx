@@ -3,27 +3,26 @@ import type { MouseEvent as ReactMouseEvent } from 'react';
 
 import { useBackgroundSessionIdSet, useBusySessionIdSet } from '@/shared/context/SessionProtectionContext';
 import { useDeviceSettings } from '@/shared/hooks/useDeviceSettings';
-import type { LLMProvider, Project, ProjectSession, SessionWithProvider } from '@/shared/types';
+import type { LLMProvider, ProjectSession, SessionWithProvider } from '@/shared/types';
+import { useGlobalSessions } from '@/modules/project-sessions-panel/hooks/useGlobalSessions';
 import { useProjectSessionsDrag } from '@/modules/project-sessions-panel/hooks/useProjectSessionsDrag';
 import ProjectSessionsHandle from '@/modules/project-sessions-panel/ProjectSessionsHandle';
 import ProjectSessionsHeader from '@/modules/project-sessions-panel/ProjectSessionsHeader';
 import ProjectSessionsList from '@/modules/project-sessions-panel/ProjectSessionsList';
 
 export type ProjectSessionsPanelProps = {
-  project: Project | null;
   selectedSession: ProjectSession | null;
   onSessionSelect: (session: SessionWithProvider) => void;
   onNewSession: () => void;
   onSessionDelete?: (sessionId: string) => void;
-  onLoadMoreSessions?: (projectId: string) => void;
   onRenameSession?: (projectName: string, sessionId: string, summary: string, provider: LLMProvider) => void;
-  onLocateProject?: () => void;
-  isLoading?: boolean;
+  /** Reveals the sidebar project that owns a row; one handler per row because the list spans projects. */
+  onLocateProject?: (projectId: string) => void;
   attentionSessionIds?: ReadonlySet<string>;
 };
 
 /**
- * Session list of the active project, rendered by the workspace shell. On
+ * Session list of every project, rendered by the workspace shell. On
  * desktop it is a column docked into the shell's flex row, so the conversation
  * window shrinks instead of being covered — the composer stays reachable while
  * the list is open. On mobile there is no room to dock, so it falls back to a
@@ -31,21 +30,22 @@ export type ProjectSessionsPanelProps = {
  * Used by ProjectSessionsRegion (workspace) to let the user switch sessions
  * without leaving the conversation.
  *
+ * The rows come from `/api/providers/sessions/recent`, so the list spans every
+ * project and each row shows the project it belongs to — the counterpart to the
+ * sidebar's "对话" tab, which now lists only one project's sessions.
+ *
  * While unpinned the panel is transient either way: clicking its blank area, or
  * anywhere else in the window, closes it. The mobile drawer adds a dimmed
  * backdrop to make that dismissal obvious; the docked desktop panel has none,
  * since the chat beside it is already visible and clickable.
  */
 function ProjectSessionsPanel({
-  project,
   selectedSession,
   onSessionSelect,
   onNewSession,
   onSessionDelete,
-  onLoadMoreSessions,
   onRenameSession,
   onLocateProject,
-  isLoading = false,
   attentionSessionIds,
 }: ProjectSessionsPanelProps) {
   const { isMobile } = useDeviceSettings({ trackPWA: false });
@@ -69,7 +69,15 @@ function ProjectSessionsPanel({
   const activeSessions = useBusySessionIdSet();
   const backgroundSessionIds = useBackgroundSessionIdSet();
 
-  const sessions = project?.sessions ?? [];
+  // Fetched here rather than handed in as props: the list spans every project,
+  // so no single Project object can carry the rows.
+  const {
+    entries,
+    total,
+    hasMore,
+    isLoading: isSessionsLoading,
+    loadMore,
+  } = useGlobalSessions();
 
   const close = useCallback(() => {
     setIsPinned(false);
@@ -128,13 +136,17 @@ function ProjectSessionsPanel({
   // Locating the project is a jump out of this panel, so on mobile the drawer
   // closes to uncover whatever the sidebar does with the request. On desktop the
   // panel is docked beside the sidebar, so it stays and the user can keep
-  // switching sessions after looking at the project's files.
-  const handleLocateProject = useCallback(() => {
-    onLocateProject?.();
-    if (isMobile) {
-      setIsOpen(false);
-    }
-  }, [isMobile, onLocateProject]);
+  // switching sessions after looking at the project's files. The project comes
+  // from the row that was clicked, because the list spans every project.
+  const handleLocateProject = useCallback(
+    (projectId: string) => {
+      onLocateProject?.(projectId);
+      if (isMobile) {
+        setIsOpen(false);
+      }
+    },
+    [isMobile, onLocateProject],
+  );
 
   // Clicking outside an unpinned panel closes it — the chat window, or any
   // blank area of the workspace. That is what makes the panel feel transient:
@@ -206,25 +218,26 @@ function ProjectSessionsPanel({
   const panelBody = (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
       <ProjectSessionsHeader
-        projectName={project?.displayName || project?.projectId || null}
-        sessionCount={sessions.length}
+        sessionCount={total || entries.length}
         isPinned={isPinned}
         onTogglePin={togglePin}
-        onLocateProject={handleLocateProject}
         onClose={close}
       />
       <ProjectSessionsList
-        project={project}
+        entries={entries}
+        total={total}
+        hasMore={hasMore}
         selectedSession={selectedSession}
         activeSessions={activeSessions}
         backgroundSessionIds={backgroundSessionIds}
         attentionSessionIds={attentionSessionIds}
-        isLoading={isLoading}
+        isLoading={isSessionsLoading}
         onSessionSelect={handleSessionItemSelect}
         onNewSession={onNewSession}
         onSessionDelete={onSessionDelete}
-        onLoadMoreSessions={onLoadMoreSessions}
+        onLoadMore={loadMore}
         onRenameSession={onRenameSession}
+        onLocateProject={onLocateProject ? handleLocateProject : undefined}
       />
     </div>
   );

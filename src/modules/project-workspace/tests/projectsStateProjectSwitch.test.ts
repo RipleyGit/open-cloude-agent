@@ -147,3 +147,42 @@ test('selecting a project with no sessions leaves the session unset', async () =
     'navigates to root when no sessions',
   );
 });
+
+/**
+ * The docked session panel lists sessions from every project, so picking one
+ * can point at a project other than the one the workspace has open. The
+ * selection must switch projects too, otherwise the header and document title
+ * keep naming the project the chat no longer belongs to.
+ */
+test('selecting a session from another project switches to its owning project', async () => {
+  respondWith([
+    buildProject({
+      sessions: [buildSession({ id: 'session-a', __projectId: 'project-1' })],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+    buildProject({
+      projectId: 'project-2',
+      displayName: 'Project Two',
+      sessions: [buildSession({ id: 'session-b', __projectId: 'project-2' })],
+      sessionMeta: { hasMore: false, total: 1 },
+    }),
+  ]);
+  const { result } = await renderProjectsState();
+
+  await waitFor(() => {
+    assert.equal(result.current.selectedProject?.projectId, 'project-1');
+  });
+
+  await act(async () => {
+    result.current.handleSessionSelect(
+      buildSession({ id: 'session-b', __projectId: 'project-2' }) as never,
+    );
+  });
+
+  assert.equal(result.current.selectedProject?.projectId, 'project-2');
+  assert.equal(result.current.selectedSession?.id, 'session-b');
+  assert.ok(
+    navigateMock.mock.calls.some((call) => call[0] === '/session/session-b'),
+    'navigates to the picked session',
+  );
+});
