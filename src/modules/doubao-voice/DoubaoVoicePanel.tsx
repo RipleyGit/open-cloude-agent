@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Mic, MicOff, Phone, PhoneOff, Square } from 'lucide-react';
 
 import { Button, Card } from '@/shared/ui';
+import { createBargeInDetector } from '@/modules/doubao-voice/audio/barge-in-detector';
 import { useDoubaoVoiceCapture } from '@/modules/doubao-voice/hooks/useDoubaoVoiceCapture';
 import { useDoubaoVoicePlayback } from '@/modules/doubao-voice/hooks/useDoubaoVoicePlayback';
 import { useDoubaoVoiceSession } from '@/modules/doubao-voice/hooks/useDoubaoVoiceSession';
@@ -16,6 +17,7 @@ const STATUS_LABELS = {
   ready: '已就绪',
   listening: '正在倾听',
   speaking: '正在回答',
+  reconnecting: '重连中',
   closed: '已关闭',
   error: '错误',
 } as const;
@@ -27,12 +29,17 @@ export default function DoubaoVoicePanel({ isActive }: DoubaoVoicePanelProps) {
   const {
     clear: clearPlayback,
     enqueue: enqueuePlayback,
+    flush: flushPlayback,
+    reset: resetPlayback,
     start: startPlayback,
     stop: stopPlayback,
   } = playback;
-  const onAudio = useCallback((audio: string) => enqueuePlayback(audio), [enqueuePlayback]);
-  const onAudioClear = useCallback(() => clearPlayback(), [clearPlayback]);
-  const session = useDoubaoVoiceSession({ onAudio, onAudioClear });
+  const session = useDoubaoVoiceSession({
+    onAudio: enqueuePlayback,
+    onAudioClear: clearPlayback,
+    onAudioReset: resetPlayback,
+    onAudioDone: flushPlayback,
+  });
   const {
     close: closeSession,
     cancel: cancelSession,
@@ -43,7 +50,7 @@ export default function DoubaoVoicePanel({ isActive }: DoubaoVoicePanelProps) {
   } = session;
   const { start: startCapture, stop: stopCapture, isCapturing, error: captureError } = capture;
   const sessionStatusRef = useRef(session.status);
-  const speechDurationRef = useRef(0);
+  const bargeInRef = useRef(createBargeInDetector());
 
   useEffect(() => {
     sessionStatusRef.current = session.status;
@@ -64,15 +71,7 @@ export default function DoubaoVoicePanel({ isActive }: DoubaoVoicePanelProps) {
   }, [closeSession, stopCapture, stopPlayback]);
 
   const handleInputLevel = useCallback((level: number, durationMs: number) => {
-    const isSpeaking = sessionStatusRef.current === 'speaking';
-    if (!isSpeaking || level < 0.035) {
-      speechDurationRef.current = 0;
-      return;
-    }
-
-    speechDurationRef.current += durationMs;
-    if (speechDurationRef.current >= 120) {
-      speechDurationRef.current = 0;
+    if (bargeInRef.current.update(level, durationMs, sessionStatusRef.current === 'speaking')) {
       cancelSession();
     }
   }, [cancelSession]);
@@ -104,10 +103,22 @@ export default function DoubaoVoicePanel({ isActive }: DoubaoVoicePanelProps) {
 
   useEffect(() => {
     if (!isActive) stopSession();
-    return () => {
-      if (!isActive) stopSession();
-    };
   }, [isActive, stopSession]);
+
+  // Unmounting while active (workspace switch, route change) must release the
+  // microphone and upstream session too; the effect above only covers hiding.
+  const stopSessionRef = useRef(stopSession);
+  useEffect(() => {
+    stopSessionRef.current = stopSession;
+  }, [stopSession]);
+  useEffect(() => () => stopSessionRef.current(), []);
+
+  // A fatal error ends the session; stop the mic so no audio is captured for nothing.
+  useEffect(() => {
+    if (session.status !== 'error') return;
+    stopCapture();
+    stopPlayback();
+  }, [session.status, stopCapture, stopPlayback]);
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-auto bg-background p-4 sm:p-6">

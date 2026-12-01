@@ -37,11 +37,67 @@ export type DoubaoRealtimeServerEvent = {
   delta?: string;
   transcript?: string;
   audio?: string;
+  /**
+   * Per-upstream-session counter stamped on `dv.output.audio.delta`, starting
+   * at 1 for each `dv.session.start`. The browser jitter buffer drops a chunk
+   * whose sequence does not increase, so a duplicated delivery never plays twice.
+   */
+  sequence?: number;
   usage?: unknown;
   code?: string;
   message?: string;
+  /**
+   * Whether the browser may start a new upstream session after this failure.
+   * Authentication, permission, quota and parameter failures are `false`
+   * because a retry would fail the same way; network and server failures are
+   * `true`. On `dv.session.closed` it describes why the upstream went away.
+   */
   retryable?: boolean;
 };
+
+/**
+ * Classifies a failure of the upstream Doubao socket for the browser's retry
+ * policy. `ws` reports a rejected handshake as `Unexpected server response:
+ * <status>`, which is the only place the HTTP status survives:
+ * 401/403 mean the API key or its permissions are wrong, 429 is a rate limit
+ * worth waiting out, any other 4xx is a request this server built wrongly, and
+ * everything else (5xx, DNS, reset, timeout) is treated as transient.
+ *
+ * Used by the realtime voice service when the upstream socket emits `error`.
+ */
+export function classifyUpstreamError(error: Error): DoubaoRealtimeServerEvent {
+  const status = Number(/Unexpected server response: (\d{3})/.exec(error.message)?.[1]);
+  if (status === 401 || status === 403) {
+    return {
+      type: 'dv.error',
+      code: 'DOUBAO_AUTH_FAILED',
+      message: 'Doubao rejected the server API key or its permissions.',
+      retryable: false,
+    };
+  }
+  if (status === 429) {
+    return {
+      type: 'dv.error',
+      code: 'DOUBAO_RATE_LIMITED',
+      message: 'Doubao is rate limiting realtime voice sessions.',
+      retryable: true,
+    };
+  }
+  if (status >= 400 && status < 500) {
+    return {
+      type: 'dv.error',
+      code: 'DOUBAO_HANDSHAKE_REJECTED',
+      message: `Doubao rejected the realtime voice connection (HTTP ${status}).`,
+      retryable: false,
+    };
+  }
+  return {
+    type: 'dv.error',
+    code: 'DOUBAO_CONNECTION_FAILED',
+    message: error.message || 'Could not reach Doubao realtime voice.',
+    retryable: true,
+  };
+}
 
 type DoubaoRealtimeWireEvent = {
   type?: string;
@@ -106,7 +162,9 @@ export function normalizeDoubaoEvent(value: unknown): DoubaoRealtimeServerEvent 
     case 'session.updated':
       return { type: 'dv.session.ready', sessionId: readString(event.session?.id) };
     case 'session.closed':
-      return { type: 'dv.session.closed' };
+      // Doubao ended the session on purpose (idle timeout, duration limit).
+      // Reconnecting automatically would keep an idle session alive forever.
+      return { type: 'dv.session.closed', code: 'DOUBAO_SESSION_CLOSED', retryable: false };
     case 'conversation.item.input_audio_transcription.started':
       return { type: 'dv.input.transcription.started', itemId: readString(event.item_id) };
     case 'conversation.item.input_audio_transcription.delta':
@@ -136,6 +194,9 @@ export function normalizeDoubaoEvent(value: unknown): DoubaoRealtimeServerEvent 
     case 'response.canceled':
       return { type: 'dv.response.canceled' };
     case 'error':
+      // An error event on an open session is Doubao refusing what was sent
+      // (parameters, quota, permissions). Retrying sends the same thing again,
+      // so these never trigger an automatic reconnect.
       return {
         type: 'dv.error',
         code: readString(event.error?.code) || 'DOUBAO_ERROR',

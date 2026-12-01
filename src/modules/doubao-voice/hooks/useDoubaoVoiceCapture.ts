@@ -1,5 +1,7 @@
 import { useCallback, useRef, useState } from 'react';
 
+import { downsample, encodePcm16 } from '@/modules/doubao-voice/audio/pcm-codec';
+
 type AudioChunkHandler = (audio: string) => void;
 type AudioLevelHandler = (level: number, durationMs: number) => void;
 
@@ -30,39 +32,6 @@ function explainMicrophoneError(error: unknown): string {
   }
 
   return error instanceof Error ? error.message : '麦克风访问失败，请检查浏览器和系统权限。';
-}
-
-function encodePcm16(samples: Float32Array): string {
-  const bytes = new Uint8Array(samples.length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let index = 0; index < samples.length; index += 1) {
-    const clamped = Math.max(-1, Math.min(1, samples[index] ?? 0));
-    view.setInt16(index * 2, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
-  }
-
-  let binary = '';
-  const step = 0x8000;
-  for (let index = 0; index < bytes.length; index += step) {
-    binary += String.fromCharCode(...bytes.subarray(index, Math.min(index + step, bytes.length)));
-  }
-  return btoa(binary);
-}
-
-function downsample(input: Float32Array, inputRate: number, outputRate = 16000): Float32Array {
-  if (inputRate === outputRate) return input;
-  const outputLength = Math.max(1, Math.round(input.length * outputRate / inputRate));
-  const output = new Float32Array(outputLength);
-  const ratio = inputRate / outputRate;
-  for (let outputIndex = 0; outputIndex < outputLength; outputIndex += 1) {
-    const start = Math.floor(outputIndex * ratio);
-    const end = Math.min(input.length, Math.max(start + 1, Math.floor((outputIndex + 1) * ratio)));
-    let sum = 0;
-    for (let inputIndex = start; inputIndex < end; inputIndex += 1) {
-      sum += input[inputIndex] ?? 0;
-    }
-    output[outputIndex] = sum / (end - start);
-  }
-  return output;
 }
 
 /** Captures microphone audio in an AudioWorklet and emits realtime 16kHz PCM chunks. */

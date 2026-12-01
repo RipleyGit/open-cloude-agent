@@ -3,7 +3,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWebSocket } from '@/shared/context/WebSocketContext';
 import type { ServerEvent } from '@/shared/types';
 
-export type DoubaoVoiceStatus = 'idle' | 'connecting' | 'ready' | 'listening' | 'speaking' | 'closed' | 'error';
+export type DoubaoVoiceStatus =
+  | 'idle'
+  | 'connecting'
+  | 'ready'
+  | 'listening'
+  | 'speaking'
+  | 'reconnecting'
+  | 'closed'
+  | 'error';
 
 type VoiceEvent = {
   type?: string;
@@ -12,38 +20,139 @@ type VoiceEvent = {
   delta?: string;
   transcript?: string;
   audio?: string;
+  sequence?: number;
   code?: string;
   message?: string;
+  retryable?: boolean;
 };
+
+type VoiceConfig = { voice?: string; instructions?: string };
 
 type SessionOptions = {
-  onAudio: (audio: string) => void;
+  /** Plays a response audio chunk; `sequence` lets playback drop duplicates. */
+  onAudio: (audio: string, sequence?: number) => void;
+  /** Stops current response audio for an interrupt. */
   onAudioClear: () => void;
+  /** Stops audio and forgets per-session playback state, for a new upstream session. */
+  onAudioReset: () => void;
+  /** The response's audio is complete; play anything still waiting for the runway. */
+  onAudioDone: () => void;
 };
 
-/** Owns the project WebSocket's realtime voice protocol and transcript state. */
-export function useDoubaoVoiceSession({ onAudio, onAudioClear }: SessionOptions) {
+// Delay before each automatic restart after a retryable upstream drop. The
+// attempt count resets when a session becomes ready, so this caps consecutive
+// failures, not the number of drops over a long conversation.
+const RECONNECT_DELAYS_MS = [500, 1000, 2000, 5000, 10000];
+
+// Statuses in which Doubao has a ready session to append audio to. Audio
+// captured in any other status is discarded, so nothing recorded before or
+// during a reconnect is replayed into the new session.
+const AUDIO_SEND_STATUSES = new Set<DoubaoVoiceStatus>(['ready', 'listening', 'speaking']);
+
+const isSessionActive = (status: DoubaoVoiceStatus) =>
+  status !== 'idle' && status !== 'closed' && status !== 'error';
+
+/** Owns the project WebSocket's realtime voice protocol, reconnects and transcript state. */
+export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onAudioDone }: SessionOptions) {
   const { isConnected, sendMessage, subscribe } = useWebSocket();
   // Essential UI state: the panel renders the current lifecycle phase and disables invalid actions.
-  const [status, setStatus] = useState<DoubaoVoiceStatus>('idle');
+  const [status, setStatusState] = useState<DoubaoVoiceStatus>('idle');
   // Essential UI state: these values render the live user and assistant transcript.
   const [userTranscript, setUserTranscript] = useState('');
   const [assistantTranscript, setAssistantTranscript] = useState('');
   // Essential UI state: the most recent safe-to-display protocol error is shown in the panel.
   const [error, setError] = useState<string | null>(null);
+
+  // Mirrors `status` for event handlers and audio callbacks, which must see
+  // the latest value without resubscribing on every status change.
+  const statusRef = useRef<DoubaoVoiceStatus>('idle');
+  const isConnectedRef = useRef(isConnected);
   const sequenceRef = useRef(0);
-  const activeConfigRef = useRef<{ voice?: string; instructions?: string }>({});
+  const activeConfigRef = useRef<VoiceConfig>({});
+  const reconnectAttemptRef = useRef(0);
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The user (or a fatal error) ended the session; late closes must not reconnect it.
+  const endedRef = useRef(false);
+  // The mic is muted; a replacement session starts unmuted, so this is re-sent on ready.
+  const mutedRef = useRef(false);
+  // After a local cancel, Doubao may still deliver audio and text of the
+  // canceled response. Drop it until the response is confirmed finished.
+  const discardResponseRef = useRef(false);
+
+  const setStatus = useCallback((next: DoubaoVoiceStatus) => {
+    statusRef.current = next;
+    setStatusState(next);
+  }, []);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    reconnectTimerRef.current = null;
+  }, []);
+
+  const sendProtocolEvent = useCallback((payload: Record<string, unknown>) => {
+    sendMessage({ type: 'realtime.voice.message', payload });
+  }, [sendMessage]);
+
+  const sendSessionStart = useCallback((requestPrefix: string) => {
+    sequenceRef.current = 0;
+    discardResponseRef.current = false;
+    setStatus('connecting');
+    sendMessage({ type: 'realtime.voice.start', payload: {
+      type: 'dv.session.start',
+      requestId: `${requestPrefix}_${Date.now()}`,
+      config: activeConfigRef.current,
+    } });
+  }, [sendMessage, setStatus]);
+
+  /** Ends the session for a failure a retry would repeat. */
+  const fail = useCallback((message: string) => {
+    clearReconnectTimer();
+    endedRef.current = true;
+    onAudioReset();
+    // Release the upstream in case the failure left it open.
+    sendProtocolEvent({ type: 'dv.session.close', requestId: `voice_fail_${Date.now()}` });
+    setError(message);
+    setStatus('error');
+  }, [clearReconnectTimer, onAudioReset, sendProtocolEvent, setStatus]);
+
+  const scheduleReconnect = useCallback(() => {
+    if (reconnectTimerRef.current) return;
+    const attempt = reconnectAttemptRef.current;
+    const delay = RECONNECT_DELAYS_MS[attempt];
+    if (delay === undefined) {
+      fail('语音连接多次重连失败，请重新开始会话。');
+      return;
+    }
+    reconnectAttemptRef.current = attempt + 1;
+    onAudioReset();
+    setStatus('reconnecting');
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
+      if (endedRef.current) return;
+      // While the project WebSocket is down, its own reconnect drives the
+      // restart through `websocket_reconnected`.
+      if (!isConnectedRef.current) return;
+      sendSessionStart('voice_retry');
+    }, delay);
+  }, [fail, onAudioReset, sendSessionStart, setStatus]);
+
+  // The server destroys the Doubao session together with the project
+  // WebSocket, so a dropped socket means the session is gone.
+  useEffect(() => {
+    isConnectedRef.current = isConnected;
+    if (!isConnected && isSessionActive(statusRef.current) && !endedRef.current) {
+      clearReconnectTimer();
+      onAudioReset();
+      setStatus('reconnecting');
+    }
+  }, [clearReconnectTimer, isConnected, onAudioReset, setStatus]);
 
   useEffect(() => subscribe((event: ServerEvent) => {
     if (event.kind === 'websocket_reconnected') {
-      if (status !== 'idle' && status !== 'closed' && status !== 'error') {
-        onAudioClear();
-        setStatus('connecting');
-        sendMessage({ type: 'realtime.voice.start', payload: {
-          type: 'dv.session.start',
-          requestId: `voice_reconnect_${Date.now()}`,
-          config: activeConfigRef.current,
-        } });
+      if (isSessionActive(statusRef.current) && !endedRef.current) {
+        clearReconnectTimer();
+        onAudioReset();
+        sendSessionStart('voice_reconnect');
       }
       return;
     }
@@ -51,12 +160,19 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear }: SessionOptions)
     const voiceEvent = event as VoiceEvent;
     switch (voiceEvent.type) {
       case 'dv.session.connected':
+        onAudioReset();
         setStatus('connecting');
         break;
       case 'dv.session.ready':
+        reconnectAttemptRef.current = 0;
+        setError(null);
         setStatus('ready');
+        if (mutedRef.current) {
+          sendProtocolEvent({ type: 'dv.audio.mute', requestId: `voice_mute_${Date.now()}` });
+        }
         break;
       case 'dv.input.transcription.started':
+        discardResponseRef.current = false;
         setUserTranscript('');
         setAssistantTranscript('');
         setStatus('listening');
@@ -70,53 +186,85 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear }: SessionOptions)
         setStatus('speaking');
         break;
       case 'dv.output.text.delta':
+        if (discardResponseRef.current) break;
         setAssistantTranscript((previous) => `${previous}${voiceEvent.delta ?? ''}`);
         setStatus('speaking');
         break;
       case 'dv.output.audio.delta':
-        if (voiceEvent.audio) onAudio(voiceEvent.audio);
+        if (discardResponseRef.current) break;
+        if (voiceEvent.audio) onAudio(voiceEvent.audio, voiceEvent.sequence);
         setStatus('speaking');
         break;
+      case 'dv.output.audio.done':
+        if (!discardResponseRef.current) onAudioDone();
+        break;
+      case 'dv.response.done':
+        discardResponseRef.current = false;
+        if (statusRef.current === 'speaking') setStatus('listening');
+        break;
       case 'dv.response.canceled':
+        discardResponseRef.current = false;
         onAudioClear();
         setStatus('listening');
         break;
       case 'dv.session.closed':
-        onAudioClear();
-        setStatus('closed');
+        if (endedRef.current) break;
+        if (voiceEvent.retryable === false) {
+          clearReconnectTimer();
+          endedRef.current = true;
+          onAudioReset();
+          if (statusRef.current !== 'error') setStatus('closed');
+          break;
+        }
+        scheduleReconnect();
         break;
       case 'dv.error':
+        if (voiceEvent.retryable === false) {
+          fail(voiceEvent.message ?? voiceEvent.code ?? 'Realtime voice failed.');
+          break;
+        }
+        // A retryable failure is followed by `dv.session.closed`, which
+        // schedules the reconnect; show the reason meanwhile.
         setError(voiceEvent.message ?? voiceEvent.code ?? 'Realtime voice failed.');
-        setStatus('error');
         break;
       default:
         break;
     }
-  }), [onAudio, onAudioClear, sendMessage, status, subscribe]);
+  }), [
+    clearReconnectTimer,
+    fail,
+    onAudio,
+    onAudioClear,
+    onAudioDone,
+    onAudioReset,
+    scheduleReconnect,
+    sendProtocolEvent,
+    sendSessionStart,
+    setStatus,
+    subscribe,
+  ]);
 
-  const sendProtocolEvent = useCallback((payload: Record<string, unknown>) => {
-    sendMessage({ type: 'realtime.voice.message', payload });
-  }, [sendMessage]);
+  useEffect(() => clearReconnectTimer, [clearReconnectTimer]);
 
-  const start = useCallback((config: { voice?: string; instructions?: string } = {}) => {
+  const start = useCallback((config: VoiceConfig = {}) => {
     if (!isConnected) {
       setError('WebSocket is not connected.');
       return false;
     }
+    clearReconnectTimer();
+    endedRef.current = false;
+    mutedRef.current = false;
+    reconnectAttemptRef.current = 0;
+    activeConfigRef.current = config;
     setError(null);
     setUserTranscript('');
     setAssistantTranscript('');
-    setStatus('connecting');
-    activeConfigRef.current = config;
-    sendMessage({ type: 'realtime.voice.start', payload: {
-      type: 'dv.session.start',
-      requestId: `voice_start_${Date.now()}`,
-      config,
-    } });
+    sendSessionStart('voice_start');
     return true;
-  }, [isConnected, sendMessage]);
+  }, [clearReconnectTimer, isConnected, sendSessionStart]);
 
   const sendAudio = useCallback((audio: string) => {
+    if (!AUDIO_SEND_STATUSES.has(statusRef.current) || !isConnectedRef.current) return;
     sequenceRef.current += 1;
     sendProtocolEvent({
       type: 'dv.audio.chunk',
@@ -125,18 +273,38 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear }: SessionOptions)
     });
   }, [sendProtocolEvent]);
 
-  const mute = useCallback(() => sendProtocolEvent({ type: 'dv.audio.mute', requestId: `voice_mute_${Date.now()}` }), [sendProtocolEvent]);
-  const unmute = useCallback(() => sendProtocolEvent({ type: 'dv.audio.unmute', requestId: `voice_unmute_${Date.now()}` }), [sendProtocolEvent]);
+  const mute = useCallback(() => {
+    mutedRef.current = true;
+    if (AUDIO_SEND_STATUSES.has(statusRef.current)) {
+      sendProtocolEvent({ type: 'dv.audio.mute', requestId: `voice_mute_${Date.now()}` });
+    }
+  }, [sendProtocolEvent]);
+
+  const unmute = useCallback(() => {
+    const wasMuted = mutedRef.current;
+    mutedRef.current = false;
+    // A new session starts unmuted, so only undo a mute Doubao has seen.
+    if (wasMuted && AUDIO_SEND_STATUSES.has(statusRef.current)) {
+      sendProtocolEvent({ type: 'dv.audio.unmute', requestId: `voice_unmute_${Date.now()}` });
+    }
+  }, [sendProtocolEvent]);
+
   const cancel = useCallback(() => {
+    discardResponseRef.current = true;
     onAudioClear();
     sendProtocolEvent({ type: 'dv.response.cancel', requestId: `voice_cancel_${Date.now()}` });
     setStatus('listening');
-  }, [onAudioClear, sendProtocolEvent]);
+  }, [onAudioClear, sendProtocolEvent, setStatus]);
+
   const close = useCallback(() => {
-    onAudioClear();
+    clearReconnectTimer();
+    onAudioReset();
+    const wasActive = isSessionActive(statusRef.current) && !endedRef.current;
+    endedRef.current = true;
+    if (!wasActive) return;
     sendProtocolEvent({ type: 'dv.session.close', requestId: `voice_close_${Date.now()}` });
     setStatus('closed');
-  }, [onAudioClear, sendProtocolEvent]);
+  }, [clearReconnectTimer, onAudioReset, sendProtocolEvent, setStatus]);
 
   return {
     assistantTranscript,

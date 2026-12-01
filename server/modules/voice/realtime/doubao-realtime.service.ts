@@ -4,6 +4,7 @@ import type { AuthenticatedWebSocketRequest } from '@/shared/types.js';
 
 import {
   DOUBAO_REALTIME_ENDPOINT,
+  classifyUpstreamError,
   normalizeDoubaoEvent,
   parseRealtimeClientEvent,
   sendRealtimeServerEvent,
@@ -21,8 +22,19 @@ type RealtimeVoiceDependencies = {
 
 type RealtimeVoiceConnection = {
   upstream: WebSocket | null;
+  /** Set when the browser asked to close, so the upstream close is not reported as a failure. */
   closed: boolean;
   sessionId: string | null;
+  /**
+   * True once Doubao confirmed `session.create`. Audio sent before that is
+   * dropped rather than forwarded: Doubao has no session to append it to, and
+   * buffering it would replay stale speech after a reconnect.
+   */
+  ready: boolean;
+  /** Counter stamped on outbound audio deltas; restarts at 0 for each upstream session. */
+  audioSequence: number;
+  /** The error or `session.closed` the current upstream reported before closing, used to describe the close. */
+  lastError: DoubaoRealtimeServerEvent | null;
 };
 
 function buildSessionCreateEvent(event: DoubaoRealtimeClientEvent, dependencies: RealtimeVoiceDependencies) {
@@ -118,38 +130,69 @@ export function createDoubaoRealtimeVoiceService(dependencies: RealtimeVoiceDepe
         });
         connection.upstream = upstream;
         connection.closed = false;
+        connection.ready = false;
+        connection.audioSequence = 0;
+        connection.lastError = null;
+        connection.sessionId = null;
         forwardEvent(clientWs, { type: 'dv.session.connected' });
 
+        // Every handler checks it still belongs to the current upstream. A
+        // restart replaces the socket, and the replaced one keeps emitting
+        // `close` (and sometimes `message`) afterwards; without the check that
+        // late close would null out the new upstream and tell the browser the
+        // fresh session had ended.
+        const isCurrent = () => connection.upstream === upstream;
+
         upstream.on('open', () => {
-          sendEvent(upstream, buildSessionCreateEvent(event, dependencies));
+          if (isCurrent()) sendEvent(upstream, buildSessionCreateEvent(event, dependencies));
         });
         upstream.on('message', (payload) => {
+          if (!isCurrent()) return;
           try {
             const parsed = JSON.parse(payload.toString()) as unknown;
             const normalized = normalizeDoubaoEvent(parsed);
             if (!normalized) return;
             if (normalized.sessionId) connection.sessionId = normalized.sessionId;
+            if (normalized.type === 'dv.session.ready') connection.ready = true;
+            if (normalized.type === 'dv.output.audio.delta') {
+              connection.audioSequence += 1;
+              normalized.sequence = connection.audioSequence;
+            }
+            // Both describe why the socket is about to close, so the close that
+            // follows reports the same code and retry hint.
+            if (normalized.type === 'dv.error' || normalized.type === 'dv.session.closed') {
+              connection.lastError = normalized;
+            }
             forwardEvent(clientWs, normalized);
-          } catch (error) {
+          } catch {
+            // The raw payload may contain user speech text, so only the fact of
+            // the failure is reported, never the frame itself.
             forwardEvent(clientWs, {
               type: 'dv.error',
               code: 'DOUBAO_EVENT_PARSE_FAILED',
-              message: error instanceof Error ? error.message : 'Could not parse Doubao event.',
+              message: 'Could not parse a Doubao realtime event.',
               retryable: true,
             });
           }
         });
         upstream.on('error', (error) => {
-          forwardEvent(clientWs, {
-            type: 'dv.error',
-            code: 'DOUBAO_CONNECTION_FAILED',
-            message: error.message,
-            retryable: true,
-          });
+          if (!isCurrent()) return;
+          const classified = classifyUpstreamError(error);
+          connection.lastError = classified;
+          forwardEvent(clientWs, classified);
         });
         upstream.on('close', () => {
+          if (!isCurrent()) return;
           connection.upstream = null;
-          if (!connection.closed) forwardEvent(clientWs, { type: 'dv.session.closed' });
+          connection.ready = false;
+          if (connection.closed) return;
+          // An upstream that drops without a reported failure is a network or
+          // server-side disconnect, which is worth a retry.
+          forwardEvent(clientWs, {
+            type: 'dv.session.closed',
+            code: connection.lastError?.code ?? 'DOUBAO_UPSTREAM_CLOSED',
+            retryable: connection.lastError?.retryable ?? true,
+          });
         });
         return;
       }
@@ -157,12 +200,16 @@ export function createDoubaoRealtimeVoiceService(dependencies: RealtimeVoiceDepe
       if (event.type === 'dv.session.close') {
         connection.closed = true;
       }
+      if (event.type === 'dv.audio.chunk' && !connection.ready) {
+        return;
+      }
       const upstreamEvent = toDoubaoEvent(event);
       if (upstreamEvent) sendEvent(connection.upstream, upstreamEvent);
       if (event.type === 'dv.session.close') {
         connection.upstream?.close();
         connection.upstream = null;
-        forwardEvent(clientWs, { type: 'dv.session.closed' });
+        connection.ready = false;
+        forwardEvent(clientWs, { type: 'dv.session.closed', retryable: false });
       }
     },
 
@@ -176,7 +223,7 @@ export function createDoubaoRealtimeVoiceService(dependencies: RealtimeVoiceDepe
     },
 
     createConnection(_request: AuthenticatedWebSocketRequest): RealtimeVoiceConnection {
-      return { upstream: null, closed: false, sessionId: null };
+      return { upstream: null, closed: false, sessionId: null, ready: false, audioSequence: 0, lastError: null };
     },
   };
 }
