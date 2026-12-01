@@ -11,17 +11,44 @@
  * - codexRuntime.abort(sessionId) - Cancel an active session
  */
 
+import { open } from 'node:fs/promises';
+
 import { Codex } from '@openai/codex-sdk';
 import type { ModelReasoningEffort, Thread, ThreadOptions } from '@openai/codex-sdk';
+
+import { codexAppServer } from '@/modules/providers/list/codex/codex-app-server.client.js';
 
 import {
   appendFilesInputTag,
   buildCodexInputItems,
   normalizeImageDescriptors,
+  stripAnsiSequences,
+  isCodexThreadWriterConflict,
+  describeCodexThreadWriterOwner,
+  describeCodexThreadWriterConflict,
   createCompleteMessage,
   createNormalizedMessage,
 } from '@/shared/index.js';
+import type { CodexThreadWriterOwner } from '@/shared/index.js';
 import { notifyRunFailed, notifyRunStopped } from '@/modules/notifications/index.js';
+
+// The orchestrator is untyped JS, so TS infers `sessionId?: null | undefined`
+// from its default parameter. These wrappers widen the two call shapes this
+// runtime uses to the `string | null` ids it actually carries.
+const notifyFailure = notifyRunFailed as (input: {
+  userId: string | number | null;
+  provider: string;
+  sessionId?: string | null;
+  error: unknown;
+  sessionName?: string | null;
+}) => void;
+const notifyStopped = notifyRunStopped as (input: {
+  userId: string | number | null;
+  provider: string;
+  sessionId?: string | null;
+  stopReason?: string;
+  sessionName?: string | null;
+}) => void;
 import type { AnyRecord, ProviderRuntimeContext, ProviderRuntimeWriter } from '@/shared/index.js';
 
 type ActiveCodexSession = {
@@ -251,43 +278,90 @@ function mapPermissionModeToCodexOptions(permissionMode: string): Pick<ThreadOpt
 }
 
 /**
- * Execute a Codex query with streaming
- * @param {string} command - The prompt to send
- * @param {object} options - Options including cwd, sessionId, model, permissionMode
- * @param {WebSocket|object} ws - WebSocket connection or response writer
+ * Turns a Codex SDK run failure into text worth putting in the transcript.
+ *
+ * The SDK folds the whole child stderr into the thrown message, so the raw
+ * value is a CLI log dump with ANSI styling rather than an explanation. A
+ * writer conflict only reaches here when the session could not be moved onto a
+ * fork of the locked thread (see the fork fallback in `queryCodex`), so the
+ * text describes the original conversation. The server log still receives the
+ * untouched error for diagnosis.
  */
-async function queryCodex(
-  command: string,
-  options: AnyRecord = {},
-  ws: ProviderRuntimeWriter,
-  context: ProviderRuntimeContext,
-) {
+function describeCodexRunError(error: Error, writerOwner: CodexThreadWriterOwner): string {
+  const message = stripAnsiSequences(error.message).trim();
+  return isCodexThreadWriterConflict(error)
+    ? describeCodexThreadWriterConflict(writerOwner)
+    : message;
+}
+
+/**
+ * Reads the `session_meta` header Codex writes as the first line of a rollout.
+ *
+ * Returns `null` when the file cannot be read or does not start with a session
+ * header, which callers treat as an unknown thread rather than an error: the
+ * header only decides how to describe a locked thread, not whether it is one.
+ */
+async function readCodexRolloutMeta(jsonlPath: string | null | undefined): Promise<AnyRecord | null> {
+  if (!jsonlPath) {
+    return null;
+  }
+  try {
+    const handle = await open(jsonlPath, 'r');
+    try {
+      const buffer = Buffer.alloc(16 * 1024);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      const firstLine = buffer.subarray(0, bytesRead).toString('utf8').split('\n', 1)[0] ?? '';
+      const parsed = JSON.parse(firstLine) as AnyRecord;
+      return parsed?.type === 'session_meta' && parsed.payload && typeof parsed.payload === 'object'
+        ? parsed.payload as AnyRecord
+        : null;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One Codex turn: builds a thread (resuming `providerSessionId` when set, else
+ * starting a fresh one), streams it to `ws`, and reports the terminal state.
+ *
+ * Split out of `queryCodex` so the writer-conflict fallback can run the same
+ * turn a second time against a fork. Everything a single attempt owns lives
+ * here: the SDK client, the abort controller, the captured thread id and the
+ * active-session registration.
+ */
+async function runCodexThread(input: {
+  command: string;
+  ws: ProviderRuntimeWriter;
+  context: ProviderRuntimeContext;
+  sessionId: string | null;
+  sessionSummary?: string;
+  providerSessionId: string | null;
+  workingDirectory: string;
+  resolvedModel?: string;
+  resolvedEffort?: ModelReasoningEffort;
+  sandboxMode: ThreadOptions['sandboxMode'];
+  approvalPolicy: ThreadOptions['approvalPolicy'];
+  images: unknown;
+  files: unknown;
+}): Promise<void> {
   const {
+    command,
+    ws,
+    context,
     sessionId,
     sessionSummary,
-    cwd,
-    projectPath,
-    model,
-    effort,
+    providerSessionId,
+    workingDirectory,
+    resolvedModel,
+    resolvedEffort,
+    sandboxMode,
+    approvalPolicy,
     images,
     files,
-    permissionMode = 'default'
-  } = options;
-
-  // Callers pass the stable app session id; the SDK resumes threads with the
-  // provider-native id recorded on the session row.
-  const providerSessionId = context.resolveProviderSessionId(sessionId);
-
-  const resolvedModel = await context.resolveResumeModel(sessionId, model);
-
-  const workingDirectory = cwd || projectPath || process.cwd();
-  const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(permissionMode);
-  const catalog = await context.getProviderModels();
-  const selectedModel = catalog.OPTIONS.find((option) => option.value === resolvedModel) || null;
-  const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
-  const resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
-    ? effort as ModelReasoningEffort
-    : undefined;
+  } = input;
 
   let codex: Codex;
   let thread: Thread;
@@ -414,12 +488,13 @@ async function queryCodex(
         terminalFailure = event.error || new Error('Turn failed');
         errorSurfaced = true;
         // Notifications are app-facing, so they carry the app session id.
-        notifyRunFailed({
+        const failure = terminalFailure;
+        notifyFailure({
           userId: ws?.userId || null,
           provider: 'codex',
-          sessionId: sessionId || capturedSessionId || null,
-          sessionName: sessionSummary,
-          error: terminalFailure
+          ...(sessionId || capturedSessionId ? { sessionId: sessionId || capturedSessionId } : {}),
+          ...(sessionSummary ? { sessionName: sessionSummary } : {}),
+          error: failure
         });
       }
 
@@ -444,60 +519,221 @@ async function queryCodex(
         exitCode: terminalFailure ? 1 : 0,
       }));
       if (!terminalFailure) {
-        notifyRunStopped({
+        notifyStopped({
           userId: ws?.userId || null,
           provider: 'codex',
-          sessionId: sessionId || capturedSessionId || null,
-          sessionName: sessionSummary,
+          ...(sessionId || capturedSessionId ? { sessionId: sessionId || capturedSessionId } : {}),
+          ...(sessionSummary ? { sessionName: sessionSummary } : {}),
           stopReason: 'completed'
         });
       }
     }
 
   } catch (error) {
-    const session = activeCodexSessions.get(sessionKey() || '');
+    // The active-session entry is cleaned up even on the failure path: a
+    // resume that never began (a locked thread) leaves no thread to abort.
+    activeCodexSessions.delete(sessionKey() || '');
+    throw error;
+  }
+}
+
+/**
+ * Executes one Codex turn, recovering from a thread another client is driving.
+ *
+ * Codex grants a thread to a single writer. When this app imports a session it
+ * did not create — the Codex VS Code extension keeps its thread's write lock
+ * for as long as that thread is open in the IDE — resuming it is refused for
+ * as long as the other client holds it, and no retry from here can succeed.
+ * Rather than fail, the thread is forked into one this app owns and the same
+ * turn runs against the copy, so the user gets an answer without leaving the
+ * app. The session row follows the copy (`persistThreadFork`), which keeps the
+ * earlier conversation and its history intact.
+ *
+ * The fallback only applies to a thread that other client created. A thread
+ * this app created is locked only because someone opened it elsewhere
+ * afterwards; silently branching that would hide the situation instead of
+ * letting the user close the other window.
+ *
+ * @param {string} command - The prompt to send
+ * @param {object} options - Options including cwd, sessionId, model, permissionMode
+ * @param {WebSocket|object} ws - WebSocket connection or response writer
+ */
+async function queryCodex(
+  command: string,
+  options: AnyRecord = {},
+  ws: ProviderRuntimeWriter,
+  context: ProviderRuntimeContext,
+) {
+  const {
+    sessionId,
+    sessionSummary,
+    cwd,
+    projectPath,
+    model,
+    effort,
+    images,
+    files,
+    permissionMode = 'default'
+  } = options;
+
+  // Callers pass the stable app session id; the SDK resumes threads with the
+  // provider-native id recorded on the session row.
+  const providerSessionId = context.resolveProviderSessionId(sessionId);
+
+  const resolvedModel = await context.resolveResumeModel(sessionId, model);
+
+  const workingDirectory = cwd || projectPath || process.cwd();
+  const { sandboxMode, approvalPolicy } = mapPermissionModeToCodexOptions(permissionMode);
+  const catalog = await context.getProviderModels();
+  const selectedModel = catalog.OPTIONS.find((option) => option.value === resolvedModel) || null;
+  const allowedEfforts = selectedModel?.effort?.values?.map((value) => value.value) || [];
+  const resolvedEffort = typeof effort === 'string' && effort !== 'default' && allowedEfforts.includes(effort)
+    ? effort as ModelReasoningEffort
+    : undefined;
+
+  // Both the turn and, when needed, the fork describe themselves with the same
+  // per-turn inputs; group them so the two attempts cannot drift apart.
+  const turnInput = {
+    command,
+    ws,
+    context,
+    sessionId,
+    sessionSummary,
+    workingDirectory,
+    resolvedModel,
+    resolvedEffort,
+    sandboxMode,
+    approvalPolicy,
+    images,
+    files,
+  };
+
+  try {
+    await runCodexThread({ ...turnInput, providerSessionId });
+  } catch (error) {
     const runError = error instanceof Error ? error : new Error(String(error));
-    const wasAborted =
-      session?.status === 'aborted' ||
+    const aborted =
       runError.name === 'AbortError' ||
       runError.message.toLowerCase().includes('aborted');
 
-    if (!wasAborted) {
-      console.error('[Codex] Error:', error);
-
-      if (!errorSurfaced) {
-        // Check if Codex SDK is available for a clearer error message
-        const installed = await context.isProviderInstalled();
-        const errorContent = !installed
-          ? 'Codex CLI is not configured. Please set up authentication first.'
-          : runError.message;
-
-        sendMessage(ws, createNormalizedMessage({ kind: 'error', content: errorContent, sessionId: capturedSessionId || sessionId || null, provider: 'codex' }));
-      }
-      sendMessage(ws, createCompleteMessage({
-        provider: 'codex',
-        sessionId: capturedSessionId || sessionId || null,
-        exitCode: 1,
-      }));
-      if (!terminalFailure) {
-        notifyRunFailed({
-          userId: ws?.userId || null,
-          provider: 'codex',
-          sessionId: sessionId || capturedSessionId || null,
-          sessionName: sessionSummary,
-          error
-        });
-      }
+    if (aborted || !isCodexThreadWriterConflict(runError)) {
+      await reportCodexRunFailure({ error, runError, ws, context, sessionId, sessionSummary });
+      return;
     }
 
+    console.error('[Codex] Thread is locked by another writer:', error);
+
+    const forkedThreadId = await forkLockedCodexThread({
+      providerSessionId,
+      projectPath: workingDirectory,
+      persistThreadFork: context.persistThreadFork,
+      sessionId,
+    });
+
+    if (!forkedThreadId) {
+      const sourceMeta = await readCodexRolloutMeta(context.resolveProviderJsonlPath?.(sessionId));
+      await reportCodexRunFailure({
+        error,
+        runError,
+        ws,
+        context,
+        sessionId,
+        sessionSummary,
+        writerOwner: describeCodexThreadWriterOwner(sourceMeta),
+      });
+      return;
+    }
+
+    await runCodexThread({ ...turnInput, providerSessionId: forkedThreadId });
   } finally {
     // Update session status
-    if (sessionKey()) {
-      const session = activeCodexSessions.get(sessionKey() || '');
+    if (sessionId || providerSessionId) {
+      const session = activeCodexSessions.get(sessionId || providerSessionId || '');
       if (session) {
         session.status = session.status === 'aborted' ? 'aborted' : 'completed';
       }
     }
+  }
+}
+
+/**
+ * Reports a turn that could not run: one `error` frame describing the cause,
+ * the terminal `complete` that ends the client's run, and the run-failure
+ * notification.
+ *
+ * The SDK folds the whole child stderr into the error message, so a CLI log
+ * dump with ANSI styling would otherwise land in the transcript. A writer
+ * conflict only reaches here when the session could not be moved onto a fork
+ * of the locked thread, and its text names the client that holds the lock. The
+ * server log still receives the untouched error for diagnosis.
+ */
+async function reportCodexRunFailure(input: {
+  error: unknown;
+  runError: Error;
+  ws: ProviderRuntimeWriter;
+  context: ProviderRuntimeContext;
+  sessionId: string | null;
+  sessionSummary?: string;
+  writerOwner?: CodexThreadWriterOwner;
+}): Promise<void> {
+  const { error, runError, ws, context, sessionId, sessionSummary, writerOwner } = input;
+  console.error('[Codex] Error:', error);
+
+  const message = stripAnsiSequences(runError.message).trim();
+  const installed = await context.isProviderInstalled();
+  const content = !installed
+    ? 'Codex CLI is not configured. Please set up authentication first.'
+    : isCodexThreadWriterConflict(runError) && writerOwner
+      ? describeCodexThreadWriterConflict(writerOwner)
+      : message;
+
+  sendMessage(ws, createNormalizedMessage({ kind: 'error', content, sessionId, provider: 'codex' }));
+  sendMessage(ws, createCompleteMessage({
+    provider: 'codex',
+    sessionId,
+    exitCode: 1,
+  }));
+  notifyFailure({
+    userId: ws?.userId || null,
+    provider: 'codex',
+    ...(sessionId ? { sessionId } : {}),
+    ...(sessionSummary ? { sessionName: sessionSummary } : {}),
+    error,
+  });
+}
+
+/**
+ * Forks a locked thread into one this app owns and moves the session onto it.
+ *
+ * Returns the new thread id, or `null` when a fork is not possible — a direct
+ * API caller with no app session to re-point, or a fork that failed. The
+ * original error is then what the caller reports, since a fork that did not
+ * happen is not the user's problem to solve.
+ */
+async function forkLockedCodexThread(input: {
+  providerSessionId: string | null;
+  projectPath: string;
+  sessionId: string | null;
+  persistThreadFork: ProviderRuntimeContext['persistThreadFork'];
+}): Promise<string | null> {
+  if (!input.providerSessionId || !input.sessionId) {
+    return null;
+  }
+
+  try {
+    const fork = await codexAppServer.forkThread({
+      threadId: input.providerSessionId,
+      cwd: input.projectPath,
+    });
+    input.persistThreadFork?.(input.sessionId, {
+      fromProviderSessionId: input.providerSessionId,
+      providerSessionId: fork.threadId,
+      jsonlPath: fork.path,
+    });
+    return fork.threadId;
+  } catch (error) {
+    console.error('[Codex] Could not fork the locked thread:', error);
+    return null;
   }
 }
 

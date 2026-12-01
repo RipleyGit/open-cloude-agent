@@ -263,6 +263,47 @@ export const sessionsService = {
   },
 
   /**
+   * Resolves the transcript path recorded for an app session.
+   *
+   * Unlike `resolveProviderSessionId`, an id with no row resolves to `null`:
+   * only a known session has a transcript, and the caller (the Codex runtime)
+   * treats "no transcript" as "nothing to read", never as a path to guess.
+   */
+  resolveProviderJsonlPath(sessionId: string | null | undefined): string | null {
+    if (!sessionId) {
+      return null;
+    }
+    return sessionsDb.getSessionById(sessionId)?.jsonl_path ?? null;
+  },
+
+  /**
+   * Moves an app session onto a provider thread a runtime forked mid-run.
+   *
+   * Used by the Codex runtime when the thread the session pointed at is locked
+   * by another client: it forks that thread into one this app owns and asks
+   * for the row to follow the copy. The switch happens only for the thread the
+   * row currently names, so a session that was re-pointed in the meantime (the
+   * user forked or edited it) is never overwritten by a stale run.
+   */
+  persistThreadFork(
+    sessionId: string,
+    fork: { fromProviderSessionId: string; providerSessionId: string; jsonlPath: string },
+  ): void {
+    const session = sessionsDb.getSessionById(sessionId);
+    if (!session || session.provider_session_id !== fork.fromProviderSessionId) {
+      return;
+    }
+    sessionsDb.repointSessionToProviderSession(sessionId, {
+      providerSessionId: fork.providerSessionId,
+      jsonlPath: fork.jsonlPath,
+    });
+    void broadcastSessionUpserted(sessionId).catch((error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error('[Sessions] Failed to broadcast forked thread mapping', { sessionId, error: message });
+    });
+  },
+
+  /**
    * Normalizes one provider-native event into frontend session message events.
    */
   normalizeMessage(

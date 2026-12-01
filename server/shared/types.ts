@@ -639,6 +639,22 @@ export type ProviderRuntimePermissionGateway = {
  */
 export type ProviderRuntimeContext = {
   resolveProviderSessionId(sessionId: string | null | undefined): string | null;
+  /**
+   * The transcript file path recorded for an app session, or `null` when it has
+   * none yet. Used by runtimes that warm-start from provider-written history
+   * (Codex reads a thread's `session_meta` from the rollout).
+   */
+  resolveProviderJsonlPath?(sessionId: string | null | undefined): string | null;
+  /**
+   * Moves an app session onto a provider thread the runtime just created as a
+   * branch of the one the row pointed at. Only a runtime that had to switch
+   * threads mid-run (a Codex thread locked by another client) calls this, so
+   * the session keeps one history while its provider id follows the branch.
+   */
+  persistThreadFork?(
+    sessionId: string,
+    fork: { fromProviderSessionId: string; providerSessionId: string; jsonlPath: string },
+  ): void;
   resolveResumeModel(
     sessionId: string | undefined,
     requestedModel?: string | null,

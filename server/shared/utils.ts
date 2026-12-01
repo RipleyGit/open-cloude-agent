@@ -1410,6 +1410,66 @@ export function stripAnsiSequences(value: string): string {
   return value.replace(ANSI_ESCAPE_SEQUENCE_REGEX, '');
 }
 
+// ---------------------------
+//----------------- CODEX THREAD WRITER CONFLICT UTILITIES ------------
+/**
+ * Names the other client holding a Codex thread, for the message the user sees.
+ */
+export type CodexThreadWriterOwner = 'vscode' | 'cli' | 'unknown';
+
+/**
+ * Recognizes the failure Codex reports when a thread already has a writer.
+ *
+ * Codex grants a thread to one writer at a time through a per-thread lock file,
+ * and its SDK folds the whole CLI stderr into the thrown error, so this has to
+ * search the raw text. Both the lock failure ("already has an active writer")
+ * and the resulting persistence conflict ("thread-store conflict") are the same
+ * condition: some other Codex client is still driving the thread. Matching the
+ * stable phrase rather than the full log line keeps this working across CLI
+ * versions, which vary the surrounding timestamps and styling.
+ */
+export function isCodexThreadWriterConflict(error: unknown): boolean {
+  const text = error instanceof Error ? error.message : String(error ?? '');
+  return text.includes('already has an active writer') || text.includes('thread-store conflict');
+}
+
+/**
+ * Attributes a writer conflict to the client that caused it, described by what
+ * the user can act on.
+ *
+ * The transcript's `session_meta` records where a thread was created: threads
+ * the Codex VS Code extension opens carry `source: "vscode"`, while everything
+ * else (the CLI, this app in an earlier version) does not. A thread this app
+ * created can only be locked by a second client opened on it afterwards, such
+ * as the CLI's `codex resume`. An unknown owner keeps the message generic rather
+ * than guessing.
+ */
+export function describeCodexThreadWriterOwner(
+  meta: { source?: unknown; originator?: unknown } | null | undefined,
+): CodexThreadWriterOwner {
+  const source = typeof meta?.source === 'string' ? meta.source : '';
+  if (source === 'vscode') {
+    return 'vscode';
+  }
+  return source ? 'cli' : 'unknown';
+}
+
+/**
+ * Explains a Codex thread that is locked by another client so the message can
+ * be acted on. The same text is sent to the transcript and used in the fork
+ * that continues the conversation in this app.
+ */
+export function describeCodexThreadWriterConflict(owner: CodexThreadWriterOwner): string {
+  switch (owner) {
+    case 'vscode':
+      return 'This conversation is still open in the Codex VS Code extension, which holds its exclusive write lock. Close it there, or continue in the forked copy this app opened.';
+    case 'cli':
+      return 'This conversation is open in another Codex CLI session, which holds its exclusive write lock. Exit that session, or continue in the forked copy this app opened.';
+    default:
+      return 'This conversation is open in another Codex client, which holds its exclusive write lock. Close it there, or continue in the forked copy this app opened.';
+  }
+}
+
 const ANSI_TERMINAL_STYLES = {
   reset: '\x1b[0m',
   bright: '\x1b[1m',
