@@ -1,4 +1,4 @@
-import { MessageSquare, Terminal, Folder, GitBranch, ClipboardCheck, MonitorPlay, Mic, type LucideIcon } from 'lucide-react';
+import { MessageSquare, Terminal, Folder, GitBranch, ClipboardCheck, MonitorPlay, Phone, type LucideIcon } from 'lucide-react';
 import { Fragment } from 'react';
 import type { Dispatch, KeyboardEvent, SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -56,7 +56,7 @@ const DOUBAO_VOICE_TAB: BuiltInTab = {
   kind: 'builtin',
   id: 'doubao-voice',
   labelKey: 'tabs.doubaoVoice',
-  icon: Mic,
+  icon: Phone,
 };
 
 /** Rendered by WorkspaceHeader to show the built-in workspace tabs plus any enabled plugin tabs. */
