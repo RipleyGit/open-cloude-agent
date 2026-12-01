@@ -31,10 +31,12 @@ class FakeSocket extends EventEmitter {
 
 function setup() {
   const upstreams: FakeSocket[] = [];
+  const logs: string[] = [];
   const service = createDoubaoRealtimeVoiceService({
-    apiKey: 'test-key',
+    resolveApiKey: () => 'test-key',
     defaultVoice: 'voice',
     defaultInstructions: 'instructions',
+    log: (line) => logs.push(line),
     createWebSocket: () => {
       const socket = new FakeSocket();
       upstreams.push(socket);
@@ -42,11 +44,11 @@ function setup() {
     },
   });
   const client = new FakeSocket();
-  const connection = service.createConnection({} as AuthenticatedWebSocketRequest);
+  const connection = service.createConnection({ user: { id: 7 } } as unknown as AuthenticatedWebSocketRequest);
   const send = (event: Record<string, unknown>) =>
     service.handleClientMessage(client as unknown as WebSocket, connection, event);
   const clientTypes = () => client.sent.map((event) => event.type);
-  return { service, client, connection, upstreams, send, clientTypes };
+  return { service, client, connection, upstreams, send, clientTypes, logs };
 }
 
 test('classifies upstream handshake failures for the retry policy', () => {
@@ -178,4 +180,84 @@ test('parse failures do not echo the upstream frame', () => {
   const error = client.sent.at(-1);
   assert.equal(error?.code, 'DOUBAO_EVENT_PARSE_FAILED');
   assert.ok(!String(error?.message).includes('用户的话'));
+});
+
+test('declares the agent tools on session.create', () => {
+  const { send, upstreams } = setup();
+  send({ type: 'dv.session.start', config: { instructions: '自定义提示词' } });
+  upstreams[0].emit('open');
+  const session = upstreams[0].sent[0].session as { tools: Array<{ name: string }>; instructions: string };
+  assert.deepEqual(session.tools.map((tool) => tool.name), ['ask_agent', 'confirm_permission']);
+  // Doubao reads `sample_rate`; with `rate` it decodes the microphone at the wrong rate.
+  assert.deepEqual(upstreams[0].sent[0].session, {
+    ...session,
+    audio: {
+      input: { format: { type: 'pcm', sample_rate: 16000 } },
+      output: { format: { type: 'pcm_s16le', sample_rate: 24000 }, voice: 'voice', speed: 0, loudness: 0 },
+    },
+  });
+  assert.ok(session.instructions.startsWith('自定义提示词'));
+  assert.ok(session.instructions.includes('ask_agent'));
+});
+
+test('relays a Doubao function call to the browser and its result back once', () => {
+  const { send, upstreams, client } = setup();
+  send({ type: 'dv.session.start' });
+  const upstream = upstreams[0];
+  upstream.receive({
+    type: 'response.function_call_arguments.done',
+    items: [{ call_id: 'call-1', name: 'ask_agent', arguments: '{"task":"看看 git 状态"}' }],
+  });
+  assert.deepEqual(client.sent.at(-1), {
+    kind: 'realtime_voice',
+    type: 'dv.tool.call',
+    toolCalls: [{ callId: 'call-1', name: 'ask_agent', arguments: '{"task":"看看 git 状态"}' }],
+  });
+
+  send({ type: 'dv.tool.result', callId: 'call-1', output: '{"ok":true}' });
+  send({ type: 'dv.tool.result', callId: 'call-1', output: 'duplicate' });
+  send({ type: 'dv.tool.result', callId: 'never-asked', output: 'forged' });
+
+  const items = upstream.sent.filter((event) => event.type === 'conversation.item.create');
+  assert.deepEqual(items.map((event) => event.items), [[{
+    call_id: 'call-1',
+    role: 'tool',
+    content: [{ type: 'input_text', text: '{"ok":true}' }],
+  }]]);
+});
+
+test('the diagnostic log names events and tools but never their content', () => {
+  const { send, upstreams, logs } = setup();
+  send({ type: 'dv.session.start' });
+  const upstream = upstreams[0];
+  upstream.receive({ type: 'conversation.item.input_audio_transcription.completed', transcript: '帮我看看 git 状态' });
+  upstream.receive({ type: 'response.output_audio.delta', delta: 'AAAA' });
+  upstream.receive({
+    type: 'response.function_call_arguments.done',
+    items: [{ call_id: 'call-1', name: 'ask_agent', arguments: '{"task":"看看 git 状态"}' }],
+  });
+  send({ type: 'dv.tool.result', callId: 'call-1', output: '{"ok":true,"result":"工作区很干净"}' });
+  upstream.receive({ type: 'response.done', response: { id: 'resp-1', output: [{ type: 'function_call', call_id: 'call-1' }] } });
+  upstream.receive({ type: 'error', error: { code: 'InvalidTools', message: 'tools is invalid' } });
+
+  assert.deepEqual(logs, [
+    '[Voice] upstream conversation.item.input_audio_transcription.completed',
+    '[Voice] upstream response.function_call_arguments.done [ask_agent#call-1] keys=type,items',
+    '[Voice] tool result sent for call-1 (29 chars)',
+    '[Voice] upstream response.done response_id=resp-1 previous_response_id=- output=function_call',
+    '[Voice] upstream error code=InvalidTools message=tools is invalid',
+  ]);
+  assert.ok(logs.every((line) => !line.includes('git 状态') && !line.includes('工作区')));
+});
+
+test('a restarted session forgets the previous session tool calls', () => {
+  const { send, upstreams } = setup();
+  send({ type: 'dv.session.start' });
+  upstreams[0].receive({
+    type: 'response.function_call_arguments.done',
+    items: { call_id: 'call-1', function: { name: 'ask_agent', arguments: { task: 'x' } } },
+  });
+  send({ type: 'dv.session.start' });
+  send({ type: 'dv.tool.result', callId: 'call-1', output: 'late' });
+  assert.equal(upstreams[1].sent.some((event) => event.type === 'conversation.item.create'), false);
 });

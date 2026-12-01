@@ -1,5 +1,10 @@
 import multer from 'multer';
 
+import { credentialsDb, projectsDb } from '@/modules/database/index.js';
+
+import { createConversationLogService } from './realtime/conversation-log.service.js';
+import { createDoubaoRealtimeSettingsService } from './realtime/doubao-realtime-settings.service.js';
+import { createDoubaoRealtimeVoiceService } from './realtime/doubao-realtime.service.js';
 import { createVoiceRouter } from './voice.routes.js';
 import { createVoiceService } from './voice.service.js';
 
@@ -35,6 +40,27 @@ const voiceService = createVoiceService({
   },
 });
 
+const DEFAULT_REALTIME_VOICE = process.env.DOUBAO_REALTIME_VOICE || 'zh_female_vv_jupiter_bigtts';
+
+const realtimeSettings = createDoubaoRealtimeSettingsService({
+  credentials: {
+    list: (userId, type) => credentialsDb.getCredentials(userId, type).map((row) => ({ id: Number(row.id) })),
+    create: (userId, name, type, value) => credentialsDb.createCredential(userId, name, type, value),
+    remove: (userId, id) => credentialsDb.deleteCredential(userId, id),
+    getActive: (userId, type) => credentialsDb.getActiveCredential(userId, type),
+  },
+  environmentApiKey: process.env.DOUBAO_REALTIME_API_KEY || '',
+  defaultVoice: DEFAULT_REALTIME_VOICE,
+});
+
+/** Realtime voice gateway for the chat WebSocket; resolves each user's Doubao key. */
+export const realtimeVoiceService = createDoubaoRealtimeVoiceService({
+  resolveApiKey: (userId) => realtimeSettings.resolveApiKey(userId),
+  defaultVoice: DEFAULT_REALTIME_VOICE,
+  defaultInstructions: process.env.DOUBAO_REALTIME_INSTRUCTIONS
+    || '你是一个帮助开发者分析代码和解决问题的中文语音助手。',
+});
+
 const audioUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 25 * 1024 * 1024 },
@@ -44,4 +70,8 @@ const audioUpload = multer({
 export const voiceRoutes = createVoiceRouter({
   voiceService,
   parseAudioUpload: audioUpload.single('audio'),
+  realtimeSettings,
+  conversationLogs: createConversationLogService({
+    resolveProjectPath: (projectId) => projectsDb.getProjectPathById(projectId),
+  }),
 });

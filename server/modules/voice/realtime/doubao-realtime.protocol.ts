@@ -7,13 +7,21 @@ export const DOUBAO_REALTIME_ENDPOINT =
 
 export type DoubaoRealtimeClientEvent = {
   type: 'dv.session.start' | 'dv.audio.chunk' | 'dv.audio.mute' | 'dv.audio.unmute'
-    | 'dv.response.cancel' | 'dv.session.close';
+    | 'dv.response.cancel' | 'dv.session.close' | 'dv.tool.result';
   requestId?: string;
+  /** `dv.tool.result`: the `callId` of the `dv.tool.call` being answered. */
+  callId?: string;
+  /** `dv.tool.result`: the tool's output, handed to Doubao as the tool message text. */
+  output?: string;
   sequence?: number;
   audio?: string;
   config?: {
     voice?: string;
     instructions?: string;
+    /** Speech rate, -50..100 as Doubao defines it; 0 is normal. */
+    speed?: number;
+    /** Output volume, -50..100 as Doubao defines it; 0 is normal. */
+    loudness?: number;
   };
 };
 
@@ -31,7 +39,8 @@ export type DoubaoRealtimeServerEvent = {
     | 'dv.response.done'
     | 'dv.response.canceled'
     | 'dv.error'
-    | 'dv.session.closed';
+    | 'dv.session.closed'
+    | 'dv.tool.call';
   sessionId?: string;
   itemId?: string;
   delta?: string;
@@ -44,6 +53,12 @@ export type DoubaoRealtimeServerEvent = {
    */
   sequence?: number;
   usage?: unknown;
+  /**
+   * `dv.tool.call`: functions Doubao asked to run. The browser executes them
+   * (it owns the chat session and its permission prompts) and answers each
+   * with `dv.tool.result`. `arguments` is Doubao's raw JSON string.
+   */
+  toolCalls?: Array<{ callId: string; name: string; arguments: string }>;
   code?: string;
   message?: string;
   /**
@@ -104,12 +119,46 @@ type DoubaoRealtimeWireEvent = {
   event_id?: string;
   session?: { id?: string };
   item_id?: string;
+  text?: unknown;
   delta?: string;
   transcript?: string;
+  content?: unknown;
   audio?: string;
   usage?: unknown;
   error?: { code?: string; message?: string };
+  items?: unknown;
 };
+
+type DoubaoFunctionCallItem = {
+  call_id?: unknown;
+  name?: unknown;
+  arguments?: unknown;
+  function?: { name?: unknown; arguments?: unknown };
+};
+
+function readEventText(event: DoubaoRealtimeWireEvent): string | undefined {
+  return readString(event.text) || readString(event.delta) || readString(event.transcript) || readString(event.content);
+}
+
+// Doubao sends one item or a list; the name and arguments may sit at the top
+// level or under `function` (the official demo accepts both).
+function readToolCalls(items: unknown): NonNullable<DoubaoRealtimeServerEvent['toolCalls']> {
+  const list = Array.isArray(items) ? items : isRecord(items) ? [items] : [];
+  const calls: NonNullable<DoubaoRealtimeServerEvent['toolCalls']> = [];
+  for (const item of list as DoubaoFunctionCallItem[]) {
+    if (!isRecord(item)) continue;
+    const callId = readString(item.call_id);
+    const name = readString(item.name) ?? readString(item.function?.name);
+    const rawArguments = item.arguments ?? item.function?.arguments;
+    if (!callId || !name) continue;
+    calls.push({
+      callId,
+      name,
+      arguments: typeof rawArguments === 'string' ? rawArguments : JSON.stringify(rawArguments ?? {}),
+    });
+  }
+  return calls;
+}
 
 export function parseRealtimeClientEvent(value: unknown): DoubaoRealtimeClientEvent | null {
   if (!isRecord(value) || typeof value.type !== 'string') {
@@ -124,6 +173,7 @@ export function parseRealtimeClientEvent(value: unknown): DoubaoRealtimeClientEv
     'dv.audio.unmute',
     'dv.response.cancel',
     'dv.session.close',
+    'dv.tool.result',
   ]);
   if (!supportedTypes.has(type as DoubaoRealtimeClientEvent['type'])) {
     return null;
@@ -138,12 +188,19 @@ export function parseRealtimeClientEvent(value: unknown): DoubaoRealtimeClientEv
   if (requestId) parsed.requestId = requestId;
   if (audio) parsed.audio = audio;
   if (sequence !== null) parsed.sequence = sequence;
+  const callId = readString(value.callId);
+  if (callId) parsed.callId = callId;
+  if (typeof value.output === 'string') parsed.output = value.output;
   if (isRecord(value.config)) {
     const config: NonNullable<DoubaoRealtimeClientEvent['config']> = {};
     const voice = readString(value.config.voice);
     const instructions = readString(value.config.instructions);
+    const speed = readAudioAdjustment(value.config.speed);
+    const loudness = readAudioAdjustment(value.config.loudness);
     if (voice) config.voice = voice;
     if (instructions) config.instructions = instructions;
+    if (speed !== undefined) config.speed = speed;
+    if (loudness !== undefined) config.loudness = loudness;
     parsed.config = config;
   }
   return parsed;
@@ -167,17 +224,19 @@ export function normalizeDoubaoEvent(value: unknown): DoubaoRealtimeServerEvent 
       return { type: 'dv.session.closed', code: 'DOUBAO_SESSION_CLOSED', retryable: false };
     case 'conversation.item.input_audio_transcription.started':
       return { type: 'dv.input.transcription.started', itemId: readString(event.item_id) };
+    // The official demo reads recognized text from whichever of these fields
+    // is set; reading only one left user bubbles empty.
     case 'conversation.item.input_audio_transcription.delta':
       return {
         type: 'dv.input.transcription.delta',
         itemId: readString(event.item_id),
-        delta: readString(event.delta),
+        delta: readEventText(event),
       };
     case 'conversation.item.input_audio_transcription.completed':
       return {
         type: 'dv.input.transcription.completed',
         itemId: readString(event.item_id),
-        transcript: readString(event.transcript),
+        transcript: readEventText(event),
       };
     case 'response.output_text.delta':
       return { type: 'dv.output.text.delta', delta: readString(event.delta) };
@@ -193,6 +252,10 @@ export function normalizeDoubaoEvent(value: unknown): DoubaoRealtimeServerEvent 
       return { type: 'dv.response.done', usage: event.usage };
     case 'response.canceled':
       return { type: 'dv.response.canceled' };
+    case 'response.function_call_arguments.done': {
+      const toolCalls = readToolCalls(event.items);
+      return toolCalls.length > 0 ? { type: 'dv.tool.call', toolCalls } : null;
+    }
     case 'error':
       // An error event on an open session is Doubao refusing what was sent
       // (parameters, quota, permissions). Retrying sends the same thing again,
@@ -210,6 +273,13 @@ export function normalizeDoubaoEvent(value: unknown): DoubaoRealtimeServerEvent 
 
 export function isRecord(value: unknown): value is AnyRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Doubao accepts integer speed and loudness adjustments from -50 to 100.
+// Out-of-range values are clamped rather than forwarded for Doubao to reject.
+function readAudioAdjustment(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.max(-50, Math.min(100, Math.round(value)));
 }
 
 function readString(value: unknown): string | undefined {

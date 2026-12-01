@@ -39,6 +39,11 @@ test('normalizes session, transcription, output and completion events', () => {
     }),
     { type: 'dv.input.transcription.delta', itemId: 'item-1', delta: '你好' },
   );
+  // Recognized text may arrive in `text` instead of `transcript`, as the official demo handles.
+  assert.deepEqual(
+    normalizeDoubaoEvent({ type: 'conversation.item.input_audio_transcription.completed', text: '看看 git 状态' }),
+    { type: 'dv.input.transcription.completed', itemId: undefined, transcript: '看看 git 状态' },
+  );
   assert.deepEqual(
     normalizeDoubaoEvent({ type: 'response.output_audio.delta', delta: 'AQI=' }),
     { type: 'dv.output.audio.delta', audio: 'AQI=' },
@@ -62,5 +67,16 @@ test('normalizes cancellation and errors without leaking unknown payload fields'
       message: 'invalid audio',
       retryable: false,
     },
+  );
+});
+
+test('accepts speed and loudness, clamped to the range Doubao allows', () => {
+  assert.deepEqual(
+    parseRealtimeClientEvent({ type: 'dv.session.start', config: { speed: 30.4, loudness: 500 } })?.config,
+    { speed: 30, loudness: 100 },
+  );
+  assert.deepEqual(
+    parseRealtimeClientEvent({ type: 'dv.session.start', config: { speed: '10', loudness: -80 } })?.config,
+    { loudness: -50 },
   );
 });

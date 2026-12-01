@@ -5,10 +5,24 @@ import express from 'express';
 import type { VoiceRequestOverrides, VoiceService, VoiceServiceResult } from '@/shared/types.js';
 import { asyncHandler } from '@/shared/utils.js';
 
+import { parseConversationInput } from './realtime/conversation-log.service.js';
+import type { createConversationLogService } from './realtime/conversation-log.service.js';
+import type { createDoubaoRealtimeSettingsService } from './realtime/doubao-realtime-settings.service.js';
+
 type VoiceRouterDependencies = {
   voiceService: VoiceService;
   parseAudioUpload: express.RequestHandler;
+  /** Per-user Doubao realtime key; the routes never return the key itself. */
+  realtimeSettings: ReturnType<typeof createDoubaoRealtimeSettingsService>;
+  /** 对话 call logs stored under each project's `.conversation` folder. */
+  conversationLogs: ReturnType<typeof createConversationLogService>;
 };
+
+const RECENT_CONVERSATION_COUNT = 3;
+
+function readProjectId(value: unknown): string | null {
+  return typeof value === 'string' && /^[\w-]{1,128}$/.test(value) ? value : null;
+}
 
 function readHeaderValue(value: string | string[] | undefined): string | undefined {
   const normalizedValue = Array.isArray(value) ? value[0] : value;
@@ -24,6 +38,11 @@ function parseVoiceOverrides(request: express.Request): VoiceRequestOverrides {
     ttsVoice: readHeaderValue(request.headers['x-voice-tts-voice']),
     ttsFormat: readHeaderValue(request.headers['x-voice-tts-format']),
   };
+}
+
+function requestUserId(request: express.Request): number | null {
+  const id = Number((request as express.Request & { user?: { id?: number | string } }).user?.id);
+  return Number.isInteger(id) && id > 0 ? id : null;
 }
 
 function sendFailure<TValue>(
@@ -49,6 +68,63 @@ export function createVoiceRouter(dependencies: VoiceRouterDependencies): expres
   router.get('/health', (_request, response) => {
     response.json(dependencies.voiceService.getHealth());
   });
+
+  router.get('/realtime/status', (request, response) => {
+    response.json(dependencies.realtimeSettings.getStatus(requestUserId(request)));
+  });
+
+  router.put('/realtime/api-key', (request, response) => {
+    const userId = requestUserId(request);
+    if (userId === null) {
+      response.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    const result = dependencies.realtimeSettings.saveApiKey(userId, request.body?.apiKey);
+    if (!result.ok) {
+      response.status(400).json({ error: result.error });
+      return;
+    }
+    response.json(dependencies.realtimeSettings.getStatus(userId));
+  });
+
+  router.delete('/realtime/api-key', (request, response) => {
+    const userId = requestUserId(request);
+    if (userId === null) {
+      response.status(401).json({ error: 'Authentication required' });
+      return;
+    }
+    dependencies.realtimeSettings.clearApiKey(userId);
+    response.json(dependencies.realtimeSettings.getStatus(userId));
+  });
+
+  router.get('/conversations', asyncHandler(async (request, response) => {
+    const projectId = readProjectId(request.query.projectId);
+    if (!projectId) {
+      response.status(400).json({ error: 'projectId required' });
+      return;
+    }
+    const result = await dependencies.conversationLogs.listRecent(projectId, RECENT_CONVERSATION_COUNT);
+    if (!result.ok) {
+      response.status(result.status).json({ error: result.error });
+      return;
+    }
+    response.json({ conversations: result.value });
+  }));
+
+  router.post('/conversations', asyncHandler(async (request, response) => {
+    const projectId = readProjectId(request.body?.projectId);
+    const conversation = parseConversationInput(request.body);
+    if (!projectId || !conversation) {
+      response.status(400).json({ error: 'Invalid conversation' });
+      return;
+    }
+    const result = await dependencies.conversationLogs.save(projectId, conversation);
+    if (!result.ok) {
+      response.status(result.status).json({ error: result.error });
+      return;
+    }
+    response.json({ saved: result.value });
+  }));
 
   router.post('/transcribe', (request, response, next) => {
     dependencies.parseAudioUpload(request, response, (uploadError?: unknown) => {

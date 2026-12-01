@@ -612,6 +612,17 @@ export const api = {
 
   voice: {
     health: () => get('/api/voice/health'),
+    /** Whether the server has a Doubao realtime voice key; never returns the key. */
+    realtimeStatus: () => get('/api/voice/realtime/status'),
+    /** Saves the user's Doubao key on the server; the response never echoes it. */
+    saveRealtimeApiKey: (apiKey: string) => put('/api/voice/realtime/api-key', { apiKey }),
+    clearRealtimeApiKey: () => del('/api/voice/realtime/api-key'),
+    /** The project's three newest 对话 logs from `<project>/.conversation`, oldest first. */
+    recentConversations: (projectId: string) =>
+      get(`/api/voice/conversations?projectId=${encodeURIComponent(projectId)}`),
+    /** Writes one finished 对话 call to `<project>/.conversation`; empty calls are skipped. */
+    saveConversation: (body: unknown, options: ApiRequestOptions = {}) =>
+      post('/api/voice/conversations', body, options),
     transcribe: (formData: FormData, headers: Record<string, string> = {}) =>
       authenticatedFetch('/api/voice/transcribe', {
         method: 'POST',
