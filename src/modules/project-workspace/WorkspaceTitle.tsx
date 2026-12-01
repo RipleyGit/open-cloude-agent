@@ -40,6 +40,10 @@ function getTabTitle(activeTab: AppTab, shouldShowTasksTab: boolean, t: (key: st
     return t('tabs.browser');
   }
 
+  if (activeTab === 'doubao-voice') {
+    return t('tabs.doubaoVoice');
+  }
+
   return t('misc.projectFallback');
 }
 

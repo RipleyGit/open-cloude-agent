@@ -14,6 +14,7 @@ type WebSocketServerDependencies = {
   chat: Parameters<typeof handleChatConnection>[2];
   shell: Parameters<typeof handleShellConnection>[1];
   getPluginPort: Parameters<typeof handlePluginWsProxy>[2];
+  realtimeVoice?: Parameters<typeof handleChatConnection>[2]['realtimeVoice'];
 };
 
 /**
@@ -104,7 +105,10 @@ export function createWebSocketServer(
     }
 
     if (pathname === '/ws') {
-      handleChatConnection(ws, incomingRequest, dependencies.chat);
+      handleChatConnection(ws, incomingRequest, {
+        ...dependencies.chat,
+        realtimeVoice: dependencies.realtimeVoice,
+      });
       return;
     }
 

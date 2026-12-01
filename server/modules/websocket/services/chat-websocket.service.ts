@@ -20,6 +20,7 @@ import type {
   ProviderRuntimeWriter,
 } from '@/shared/types.js';
 import { parseIncomingJsonObject } from '@/shared/utils.js';
+import type { realtimeVoiceService } from '@/modules/voice/index.js';
 
 /**
  * Trust boundary for client-supplied image attachments: chat.send options come
@@ -83,6 +84,7 @@ export type ProviderRuntimeGateway = {
 type ChatWebSocketDependencies = {
   /** Central dispatcher for every provider SDK/CLI runtime. */
   runtime: ProviderRuntimeGateway;
+  realtimeVoice?: typeof realtimeVoiceService;
 };
 
 /**
@@ -669,6 +671,7 @@ export function handleChatConnection(
   connectedClients.add(ws);
 
   const userId = readRequestUserId(request);
+  const realtimeConnection = dependencies.realtimeVoice?.createConnection(request);
 
   ws.on('message', async (rawMessage) => {
     try {
@@ -679,6 +682,15 @@ export function handleChatConnection(
 
       const data = parsed as AnyRecord;
       const messageType = typeof data.type === 'string' ? data.type : '';
+
+      if (messageType.startsWith('realtime.voice.')) {
+        if (!dependencies.realtimeVoice || !realtimeConnection) {
+          sendProtocolError(ws, 'REALTIME_VOICE_UNAVAILABLE', 'Realtime voice is not configured.');
+          return;
+        }
+        dependencies.realtimeVoice.handleClientMessage(ws, realtimeConnection, data.payload ?? data);
+        return;
+      }
 
       switch (messageType) {
         case 'chat.edit-send':
@@ -712,6 +724,7 @@ export function handleChatConnection(
 
   ws.on('close', () => {
     console.log('[INFO] Chat client disconnected');
+    if (realtimeConnection) dependencies.realtimeVoice?.close(realtimeConnection);
     connectedClients.delete(ws);
   });
 }

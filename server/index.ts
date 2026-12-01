@@ -42,7 +42,7 @@ import {
     stopAllPlugins,
 } from './modules/plugins/index.js';
 import providerRoutes from './modules/providers/provider.routes.js';
-import { voiceRoutes } from './modules/voice/index.js';
+import { realtimeVoiceService, voiceRoutes } from './modules/voice/index.js';
 import {
     closeScheduledMessageDispatcher,
     initializeScheduledMessageDispatcher,
@@ -120,6 +120,7 @@ createWebSocketServer(server, {
     chat: {
         runtime: providerRuntimeService,
     },
+    realtimeVoice: realtimeVoiceService,
     shell: {
         resolveProviderSessionId: (sessionId, provider) => {
             const dbSession = sessionsDb.getSessionById(sessionId);
