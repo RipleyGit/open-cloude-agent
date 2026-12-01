@@ -4,7 +4,7 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { test, vi } from 'vitest';
 
-import { PromptInput, PromptInputSubmit } from '@/modules/chat/composer/PromptInput';
+import { PromptInput, PromptInputFooter, PromptInputSubmit } from '@/modules/chat/composer/PromptInput';
 
 /**
  * PromptInputSubmit used to accept its own `status` prop and fall back to
@@ -41,4 +41,12 @@ test('the button cannot be rendered outside PromptInput', () => {
     () => render(React.createElement(PromptInputSubmit, { 'aria-label': 'submit' })),
     /within PromptInput/,
   );
+});
+
+test('a wrapped footer packs its rows from the top on narrow screens', () => {
+  const { getByTestId } = render(
+    <PromptInputFooter data-testid="prompt-footer" className="flex-wrap" />,
+  );
+
+  assert.match(getByTestId('prompt-footer').className, /\bcontent-start\b/);
 });

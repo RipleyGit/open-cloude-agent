@@ -114,7 +114,13 @@ export const PromptInputFooter = React.forwardRef<
   <div
     ref={ref}
     data-slot="prompt-input-footer"
-    className={cn('flex items-center justify-between border-t border-border/30 px-3 py-2', className)}
+    className={cn(
+      // Wrapped mobile controls must pack from the top. The default flex
+      // align-content: stretch otherwise distributes the footer's height
+      // between rows and leaves a large blank band above the second row.
+      'flex content-start items-center justify-between border-t border-border/30 px-3 py-2',
+      className,
+    )}
     {...props}
   />
 ));

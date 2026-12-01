@@ -437,6 +437,7 @@ export default function ChatComposer({
               onBlur={() => onInputFocusChange?.(false)}
               onInput={onTextareaInput}
               placeholder={placeholder}
+              rows={1}
             />
         </PromptInputBody>
 
