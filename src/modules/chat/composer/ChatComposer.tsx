@@ -10,7 +10,7 @@ import type {
   RefObject,
   TouchEvent,
 } from 'react';
-import { PaperclipIcon, MessageSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon } from 'lucide-react';
+import { PaperclipIcon, MessageSquareIcon, XIcon, Loader2, ArrowUpIcon, PencilIcon, PhoneIcon } from 'lucide-react';
 
 import { useVoiceInput } from '@/modules/chat/hooks/useVoiceInput';
 import { useVoiceAvailable } from '@/modules/chat/hooks/useVoiceAvailable';
@@ -105,6 +105,8 @@ type ChatComposerProps = {
   textareaRef: RefObject<HTMLTextAreaElement>;
   input: string;
   onVoiceTranscript?: (text: string, send?: boolean) => void;
+  /** Opens the realtime voice call page; the button is hidden when absent. */
+  onStartVoiceCall?: () => void;
   onInputChange: (event: ChangeEvent<HTMLTextAreaElement>) => void;
   onTextareaClick: (event: MouseEvent<HTMLTextAreaElement>) => void;
   onTextareaKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
@@ -180,6 +182,7 @@ export default function ChatComposer({
   textareaRef,
   input,
   onVoiceTranscript,
+  onStartVoiceCall,
   onInputChange,
   onTextareaClick,
   onTextareaKeyDown,
@@ -441,8 +444,9 @@ export default function ChatComposer({
             />
         </PromptInputBody>
 
-        <PromptInputFooter className="flex-wrap gap-y-1">
-          <PromptInputTools className="min-w-0">
+        <PromptInputFooter className="chat-composer-footer flex-wrap gap-y-1">
+          <div className="chat-composer-tool-rail">
+            <PromptInputTools className="chat-composer-tool-items min-w-max">
             <PromptInputButton
               tooltip={{ content: t('input.attachFiles') }}
               onClick={openAttachmentPicker}
@@ -450,6 +454,16 @@ export default function ChatComposer({
             >
               <PaperclipIcon />
             </PromptInputButton>
+
+            {onStartVoiceCall && (
+              <PromptInputButton
+                tooltip={{ content: t('input.startVoiceCall') }}
+                onClick={onStartVoiceCall}
+                aria-label={t('input.startVoiceCall')}
+              >
+                <PhoneIcon />
+              </PromptInputButton>
+            )}
 
             {onVoiceTranscript && voiceAvailable && (
               <VoiceInputButton state={voiceState} onToggle={voiceToggle} errorMsg={voiceError} />
@@ -482,14 +496,16 @@ export default function ChatComposer({
               </PromptInputButton>
             )}
 
-          </PromptInputTools>
-
-          <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {/* Keep scheduling at the far right of the scrollable activity rail. */}
             <ScheduleMessagePopover
               disabled={!input.trim()}
               onSchedule={onScheduleMessage}
             />
 
+            </PromptInputTools>
+          </div>
+
+          <div className="chat-composer-fixed-actions ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
             <ComposerModelMenu
               effort={effort}
               effortOptions={availableEffortOptions}
@@ -505,6 +521,7 @@ export default function ChatComposer({
               permissionModes={availablePermissionModes}
               onSelectPermissionMode={onSelectPermissionMode}
               providerLabel={providerLabel}
+              compactOnMobile
             />
 
             <PromptInputSubmit

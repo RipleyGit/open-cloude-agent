@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, type Dispatch, type SetStateAction, useState } from 'react';
+import React, { useCallback, useEffect, useRef, type Dispatch, type SetStateAction, useState } from 'react';
 
 import { ChatInterface } from '@/modules/chat';
 import { FileTree } from '@/modules/file-tree';
@@ -7,9 +7,10 @@ import { GitPanel } from '@/modules/git-panel';
 import { PluginTabContent } from '@/modules/plugins';
 import { BrowserUsePanel, useBrowserUseEnabled } from '@/modules/browser-use';
 import { DoubaoVoicePanel } from '@/modules/doubao-voice';
+import { useTalkConfig } from '@/shared/hooks/useTalkConfig';
 import { usePaletteOpsRegister } from '@/modules/command-palette';
 import { TaskMasterPanel, useTaskMasterProjectSync, useTasksSettings } from '@/modules/task-master';
-import type { AgentProvider, AppTab, DirectoryRevealRequest, PendingFileOpen, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab } from '@/shared/types';
+import type { AgentProvider, AppTab, DirectoryRevealRequest, PendingFileOpen, Project, ProjectSession, SessionEstablishedContext, SessionNavigationOptions, SettingsMainTab, VoiceAgentBridge } from '@/shared/types';
 import { useUiPreferences } from '@/shared/context/UiPreferencesContext';
 import { useFileOpenResolver } from '@/modules/project-workspace/hooks/useFileOpenResolver';
 import { EditorSidebar, useEditorSidebar } from '@/modules/code-editor';
@@ -77,6 +78,16 @@ function WorkspaceMain({
   // The folder an in-chat `path/` reference asked to reveal. Held as an object
   // so that re-clicking the same folder is a new request the tree acts on.
   const [revealDirectory, setRevealDirectory] = useState<DirectoryRevealRequest | null>(null);
+  // Essential UI state: the realtime voice call is a frosted overlay over the
+  // workspace, opened from the chat composer. Unmounting it ends the call.
+  const [isVoiceCallOpen, setIsVoiceCallOpen] = useState(false);
+  // The chat composer's bridge, through which the call overlay sends spoken tasks to the selected session.
+  const voiceAgentBridgeRef = useRef<VoiceAgentBridge | null>(null);
+  const handleVoiceAgentBridgeChange = useCallback((bridge: VoiceAgentBridge | null) => {
+    voiceAgentBridgeRef.current = bridge;
+  }, []);
+  // 设置 → 对话 → 启用对话 decides whether the composer shows the phone button.
+  const { config: talkConfig } = useTalkConfig();
 
   const shouldShowTasksTab = Boolean(tasksEnabled && isTaskMasterInstalled);
   const shouldShowBrowserTab = browserUseEnabled;
@@ -123,6 +134,15 @@ function WorkspaceMain({
   const showAllTasks = useCallback(() => {
     setActiveTab('tasks');
   }, [setActiveTab]);
+
+  // Stable for the same reason: the composer's call button opens the voice
+  // call overlay above the chat, and closing it reveals the chat again.
+  const startVoiceCall = useCallback(() => {
+    setIsVoiceCallOpen(true);
+  }, []);
+  const closeVoiceCall = useCallback(() => {
+    setIsVoiceCallOpen(false);
+  }, []);
 
   const openFile = useCallback((filePath: string) => {
     if (handleFileOpen(filePath)) {
@@ -186,6 +206,16 @@ function WorkspaceMain({
       <div
         className="relative flex min-h-0 flex-1 overflow-hidden"
       >
+        {isVoiceCallOpen && (
+          <div className="absolute inset-0 z-40">
+            <DoubaoVoicePanel
+              isActive
+              projectId={selectedProject?.projectId ?? null}
+              agentBridgeRef={voiceAgentBridgeRef}
+              onExit={closeVoiceCall}
+            />
+          </div>
+        )}
         <div className={`flex min-h-0 min-w-0 flex-col overflow-hidden sm:min-w-[200px] ${editorExpanded ? 'hidden' : ''} flex-1`}>
           <div className={`h-full ${activeTab === 'chat' ? 'block' : 'hidden'}`}>
             <WorkspaceErrorBoundary showDetails>
@@ -199,6 +229,8 @@ function WorkspaceMain({
                 onNavigateToSession={onNavigateToSession}
                 onSessionEstablished={onSessionEstablished}
                 onShowSettings={onShowSettings}
+                onStartVoiceCall={talkConfig.enabled ? startVoiceCall : undefined}
+                onVoiceAgentBridgeChange={handleVoiceAgentBridgeChange}
                 showRawParameters={showRawParameters}
                 showThinking={showThinking}
                 sendByCtrlEnter={sendByCtrlEnter}
@@ -248,12 +280,6 @@ function WorkspaceMain({
           {shouldShowBrowserTab && activeTab === 'browser' && (
             <div className="h-full overflow-hidden">
               <BrowserUsePanel isVisible={activeTab === 'browser'} onShowSettings={onShowSettings} />
-            </div>
-          )}
-
-          {activeTab === 'doubao-voice' && (
-            <div className="h-full overflow-hidden">
-              <DoubaoVoicePanel isActive={activeTab === 'doubao-voice'} />
             </div>
           )}
 

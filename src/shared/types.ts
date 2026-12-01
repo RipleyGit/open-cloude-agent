@@ -69,7 +69,7 @@ export type ProviderModelActions = {
 //----------------- PROJECTS AND SESSIONS ------------
 
 /** Identifies the workspace pane the user is looking at; plugin panes are namespaced by plugin id. */
-export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | 'doubao-voice' | `plugin:${string}`;
+export type AppTab = 'chat' | 'files' | 'shell' | 'git' | 'tasks' | 'browser' | `plugin:${string}`;
 
 /** A message queued to be sent to a session at a future time. */
 export type ScheduledMessage = {
@@ -784,6 +784,23 @@ export type QueuedDraft = {
   options?: QueuedSendOptions;
 };
 
+/**
+ * Lets the 对话 call overlay hand a spoken task to the chat composer of the
+ * selected session, so it is sent exactly as if typed (same model, permission
+ * mode and transcript echo). Created by the chat composer, passed up through
+ * ChatInterface to WorkspaceMain, and used by DoubaoVoicePanel.
+ */
+export type VoiceAgentBridge = {
+  /** DB id of the selected chat session, or null when none is selected. */
+  getSessionId: () => string | null;
+  /** Whether the selected session is running a turn right now. */
+  isSessionBusy: () => boolean;
+  /** Sends `text` as a user message of the selected session; false when nothing was sent. */
+  submit: (text: string) => Promise<boolean>;
+  /** Answers a tool permission prompt of the selected session, never as "always allow". */
+  respondPermission: (requestId: string, allow: boolean) => void;
+};
+
 /** The answer to the prompt shown when sending over a session's background work: send now (stopping that work), queue the message until the work finishes, or do nothing. */
 export type BackgroundSendChoice = 'send' | 'queue' | 'cancel';
 
@@ -1483,7 +1500,7 @@ export type AgentContext = {
 };
 
 /** Identifier of a top-level section in the settings dialog; use it whenever a tab is stored, compared or requested so deep links, the sidebar and the command palette all agree on the same set of names. */
-export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
+export type SettingsMainTab = 'agents' | 'appearance' | 'git' | 'api' | 'voice' | 'talk' | 'tasks' | 'browser' | 'notifications' | 'plugins' | 'about';
 
 /** The coding-agent CLI a settings screen is configuring, aliasing LLMProvider so agent-scoped settings read as being about an agent rather than a chat model. */
 export type AgentProvider = LLMProvider;

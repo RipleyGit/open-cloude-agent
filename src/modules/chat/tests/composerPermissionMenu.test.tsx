@@ -56,6 +56,23 @@ test('the default mode is named too', () => {
   assert.match(getByRole('button').textContent ?? '', /Default Mode/);
 });
 
+test('compact mobile mode keeps the label available to desktop and assistive technology', () => {
+  const { getByRole } = render(
+    <ComposerPermissionMenu
+      permissionMode="plan"
+      permissionModes={[...MODES]}
+      onSelectPermissionMode={() => {}}
+      providerLabel="Claude"
+      compactOnMobile
+    />,
+  );
+
+  const button = getByRole('button', { name: /^Plan Mode/ });
+  assert.equal(button.textContent, 'Plan Mode');
+  assert.match(button.querySelector('span')?.className ?? '', /hidden/);
+  assert.equal(button.className.includes('w-8'), true);
+});
+
 const renderMenu = (permissionMode: PermissionMode, permissionModes: PermissionMode[] = [...MODES]) =>
   render(
     <ComposerPermissionMenu

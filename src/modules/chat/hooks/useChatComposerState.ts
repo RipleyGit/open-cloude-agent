@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { api, ApiRequestError } from '@/shared/api';
 import { PROVIDER_PERMISSION_PREFERENCE_KEYS } from '@/shared/constants';
 import { readUserPreference } from '@/shared/userSettings';
-import type { BackgroundSendChoice, BackgroundSendPrompt, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand } from '@/shared/types';
+import type { BackgroundSendChoice, BackgroundSendPrompt, CommandModalPayload, CostCommandData, HelpCommandData, MarkSessionProcessing, ModelCommandData, QueuedDraft, SessionActivityMap, StatusCommandData,QueuedSendOptions,ChatAttachment,ChatMessage,PendingPermissionRequest,PermissionMode,SessionEstablishedContext,Project,ProjectSession,LLMProvider,SlashCommand, VoiceAgentBridge } from '@/shared/types';
 import { grantClaudeToolPermission } from '@/modules/chat/utils/chatPermissions';
 import {
   appendQueuedMessage,
@@ -96,6 +96,12 @@ type SubmitOptions = {
    * run that command instead of being sent.
    */
   skipCommandInterception?: boolean;
+  /**
+   * Send without touching the composer: the typed draft, attachments and the
+   * message being edited stay as they were. Set for tasks spoken in the 对话
+   * overlay, which must not wipe what the user was typing.
+   */
+  preserveComposer?: boolean;
 };
 
 const createFakeSubmitEvent = () => {
@@ -104,6 +110,8 @@ const createFakeSubmitEvent = () => {
 
 const MAX_ATTACHMENT_COUNT = 10;
 const MAX_ATTACHMENT_SIZE = 10 * 1024 * 1024;
+/** Provider-neutral prompt used when the user sends files without text. */
+const ATTACHMENT_ONLY_PROMPT = 'Please inspect the attached file(s) and respond.';
 
 const isImageAttachment = (attachment: ChatAttachment) => {
   if (attachment.mimeType?.startsWith('image/')) return true;
@@ -954,7 +962,10 @@ export function useChatComposerState({
         }
       }
 
-      const messageContent = currentInput;
+      // Some providers reject an empty prompt even when attachment paths are
+      // present. Give attachment-only turns a stable, provider-neutral prompt
+      // so every provider receives an actual turn to execute.
+      const messageContent = currentInput.trim() ? currentInput : ATTACHMENT_ONLY_PROMPT;
 
       let uploadedAttachments = previouslyUploadedAttachments;
       if (uploadedAttachments.length === 0 && currentAttachments.length > 0) {
@@ -1058,6 +1069,7 @@ export function useChatComposerState({
         }
       }
 
+      const editAnchorId = submitOptions?.preserveComposer ? null : editingAnchorId;
       const attachmentRecords = uploadedAttachments as ChatAttachment[];
       const userMessage: ChatMessage = {
         type: 'user',
@@ -1068,7 +1080,7 @@ export function useChatComposerState({
         // Tags this echo as the replacement, so the truncation the server
         // broadcasts a moment later cuts the turns being replaced without
         // taking the message the user just sent with them.
-        ...(editingAnchorId ? { replacesAnchorId: editingAnchorId } : {}),
+        ...(editAnchorId ? { replacesAnchorId: editAnchorId } : {}),
       };
 
       addMessage(userMessage);
@@ -1090,15 +1102,19 @@ export function useChatComposerState({
         // Replacing an already-sent message is its own frame: it changes the
         // shape of the conversation, so it gets validated separately and can
         // report why it was refused.
-        type: editingAnchorId ? 'chat.edit-send' : 'chat.send',
+        type: editAnchorId ? 'chat.edit-send' : 'chat.send',
         sessionId: targetSessionId,
-        ...(editingAnchorId ? { anchorId: editingAnchorId } : {}),
+        ...(editAnchorId ? { anchorId: editAnchorId } : {}),
         content: messageContent,
         options: {
           ...(queuedSubmission?.options ?? buildSendOptions(messageContent)),
           attachments: uploadedAttachments,
         },
       });
+      if (submitOptions?.preserveComposer) {
+        recordSentMessage(currentInput, targetSessionId);
+        return;
+      }
       setEditingAnchorId(null);
 
       // Recorded under the (possibly just-allocated) session id, so the first
@@ -1494,6 +1510,33 @@ export function useChatComposerState({
     [sendMessage, setPendingPermissionRequests],
   );
 
+  // Read through refs so the bridge object stays stable for the call overlay.
+  const isLoadingRef = useRef(isLoading);
+  const handlePermissionDecisionRef = useRef(handlePermissionDecision);
+  useEffect(() => {
+    isLoadingRef.current = isLoading;
+    handlePermissionDecisionRef.current = handlePermissionDecision;
+  }, [handlePermissionDecision, isLoading]);
+  const voiceAgentBridge = useMemo<VoiceAgentBridge>(() => ({
+    getSessionId: () => sessionKeyRef.current,
+    isSessionBusy: () => isLoadingRef.current,
+    submit: async (text) => {
+      const submit = handleSubmitRef.current;
+      // A spoken task only goes to an existing, idle session: no new chat is
+      // created and nothing is queued behind a running turn.
+      if (!submit || !sessionKeyRef.current || isLoadingRef.current || !text.trim()) return false;
+      await submit(
+        createFakeSubmitEvent(),
+        { content: text, attachments: [] },
+        { skipCommandInterception: true, preserveComposer: true },
+      );
+      return true;
+    },
+    respondPermission: (requestId, allow) => {
+      handlePermissionDecisionRef.current(requestId, { allow });
+    },
+  }), []);
+
   const [isInputFocused, setIsInputFocused] = useState(false);
 
   const handleInputFocusChange = useCallback(
@@ -1519,6 +1562,7 @@ export function useChatComposerState({
   }, [setInput]);
 
   return {
+    voiceAgentBridge,
     input,
     setInput,
     editingAnchorId,

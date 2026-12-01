@@ -15,6 +15,7 @@ import type {
   ProjectSession,
   SessionEstablishedContext,
   SessionNavigationOptions,
+  VoiceAgentBridge,
 } from '@/shared/types';
 import { useChatProviderState } from '@/modules/chat/hooks/useChatProviderState';
 import { useScheduledMessages } from '@/modules/chat/composer/useScheduledMessages';
@@ -40,6 +41,10 @@ type ChatInterfaceProps = {
   onNavigateToSession?: (targetSessionId: string, options?: SessionNavigationOptions) => void;
   onSessionEstablished?: (sessionId: string, context: SessionEstablishedContext) => void;
   onShowSettings?: () => void;
+  /** Opens the workspace's realtime voice call page from the composer. */
+  onStartVoiceCall?: () => void;
+  /** Receives the composer's bridge for tasks spoken in the 对话 overlay; null on unmount. */
+  onVoiceAgentBridgeChange?: (bridge: VoiceAgentBridge | null) => void;
   showRawParameters?: boolean;
   showThinking?: boolean;
   sendByCtrlEnter?: boolean;
@@ -70,6 +75,8 @@ function ChatInterface({
   onNavigateToSession,
   onSessionEstablished,
   onShowSettings,
+  onStartVoiceCall,
+  onVoiceAgentBridgeChange,
   showRawParameters,
   showThinking,
   sendByCtrlEnter,
@@ -245,6 +252,7 @@ function ChatInterface({
     editingAnchorId,
     beginEditMessage,
     cancelEditMessage,
+    voiceAgentBridge,
   } = useChatComposerState({
     selectedProject,
     selectedSession,
@@ -270,6 +278,11 @@ function ChatInterface({
     setPendingPermissionRequests,
     resolvePermissionModeForProvider,
   });
+
+  useEffect(() => {
+    onVoiceAgentBridgeChange?.(voiceAgentBridge);
+    return () => onVoiceAgentBridgeChange?.(null);
+  }, [onVoiceAgentBridgeChange, voiceAgentBridge]);
 
   // On WebSocket reconnect, request a bounded persisted-tail sync (deferred
   // while Chat is hidden), then re-subscribe — the
@@ -545,6 +558,7 @@ function ChatInterface({
           )}
 
           <ChatComposer
+          onStartVoiceCall={onStartVoiceCall}
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
           handleGrantToolPermission={handleGrantToolPermission}

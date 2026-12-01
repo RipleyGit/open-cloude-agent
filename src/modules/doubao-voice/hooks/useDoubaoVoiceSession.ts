@@ -24,9 +24,52 @@ type VoiceEvent = {
   code?: string;
   message?: string;
   retryable?: boolean;
+  toolCalls?: DoubaoToolCall[];
 };
 
-type VoiceConfig = { voice?: string; instructions?: string };
+/** A function Doubao asked the browser to run; answer it with `sendToolResult`. */
+export type DoubaoToolCall = { callId: string; name: string; arguments: string };
+
+/** One subtitle bubble: what the user said or what Doubao answered. */
+export type DoubaoVoiceMessage = {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  /** When the bubble started, in epoch ms; written to the conversation log. */
+  at: number;
+};
+
+// Oldest bubbles are dropped beyond this, so a long call does not grow the DOM forever.
+const MAX_MESSAGES = 60;
+
+let messageCounter = 0;
+const nextMessageId = () => {
+  messageCounter += 1;
+  return `voice-message-${messageCounter}`;
+};
+
+/**
+ * Adds text to the last bubble of `role`, or starts a new bubble when the
+ * other side spoke last or `fresh` marks the start of a new utterance or
+ * response. `replace` swaps the text instead of appending (ASR completion).
+ * Empty text never clears a bubble.
+ */
+function appendMessage(
+  messages: DoubaoVoiceMessage[],
+  role: DoubaoVoiceMessage['role'],
+  text: string,
+  { replace = false, fresh = false }: { replace?: boolean; fresh?: boolean } = {},
+) {
+  const last = messages.at(-1);
+  if (last?.role === role && !fresh) {
+    if (!text) return messages;
+    return [...messages.slice(0, -1), { ...last, text: replace ? text : `${last.text}${text}` }];
+  }
+  if (!text) return messages;
+  return [...messages, { id: nextMessageId(), role, text, at: Date.now() }].slice(-MAX_MESSAGES);
+}
+
+type VoiceConfig = { voice?: string; instructions?: string; speed?: number; loudness?: number };
 
 type SessionOptions = {
   /** Plays a response audio chunk; `sequence` lets playback drop duplicates. */
@@ -37,6 +80,10 @@ type SessionOptions = {
   onAudioReset: () => void;
   /** The response's audio is complete; play anything still waiting for the runway. */
   onAudioDone: () => void;
+  /** Doubao called tools (`ask_agent`, `confirm_permission`). */
+  onToolCalls?: (calls: DoubaoToolCall[]) => void;
+  /** The user finished an utterance; `text` is the final transcript. */
+  onUserUtterance?: (text: string) => void;
 };
 
 // Delay before each automatic restart after a retryable upstream drop. The
@@ -53,13 +100,19 @@ const isSessionActive = (status: DoubaoVoiceStatus) =>
   status !== 'idle' && status !== 'closed' && status !== 'error';
 
 /** Owns the project WebSocket's realtime voice protocol, reconnects and transcript state. */
-export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onAudioDone }: SessionOptions) {
+export function useDoubaoVoiceSession({
+  onAudio,
+  onAudioClear,
+  onAudioReset,
+  onAudioDone,
+  onToolCalls,
+  onUserUtterance,
+}: SessionOptions) {
   const { isConnected, sendMessage, subscribe } = useWebSocket();
   // Essential UI state: the panel renders the current lifecycle phase and disables invalid actions.
   const [status, setStatusState] = useState<DoubaoVoiceStatus>('idle');
-  // Essential UI state: these values render the live user and assistant transcript.
-  const [userTranscript, setUserTranscript] = useState('');
-  const [assistantTranscript, setAssistantTranscript] = useState('');
+  // Essential UI state: the call's subtitles, rendered as chat bubbles.
+  const [messages, setMessages] = useState<DoubaoVoiceMessage[]>([]);
   // Essential UI state: the most recent safe-to-display protocol error is shown in the panel.
   const [error, setError] = useState<string | null>(null);
 
@@ -78,6 +131,9 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
   // After a local cancel, Doubao may still deliver audio and text of the
   // canceled response. Drop it until the response is confirmed finished.
   const discardResponseRef = useRef(false);
+  // Set when an utterance or response begins, so its text opens a new bubble
+  // instead of joining the previous one of the same role.
+  const freshBubbleRef = useRef({ user: false, assistant: false });
 
   const setStatus = useCallback((next: DoubaoVoiceStatus) => {
     statusRef.current = next;
@@ -173,21 +229,38 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
         break;
       case 'dv.input.transcription.started':
         discardResponseRef.current = false;
-        setUserTranscript('');
-        setAssistantTranscript('');
+        freshBubbleRef.current = { user: true, assistant: true };
         setStatus('listening');
         break;
       case 'dv.input.transcription.delta':
-        setUserTranscript((previous) => `${previous}${voiceEvent.delta ?? ''}`);
-        setStatus('listening');
+      case 'dv.input.transcription.completed': {
+        const text = (voiceEvent.type === 'dv.input.transcription.delta' ? voiceEvent.delta : voiceEvent.transcript) ?? '';
+        if (text) {
+          const fresh = freshBubbleRef.current.user;
+          freshBubbleRef.current.user = false;
+          // Each ASR delta carries the whole utterance so far, not an increment
+          // (the official demo replaces too); appending repeated the sentence.
+          setMessages((previous) => appendMessage(previous, 'user', text, { replace: true, fresh }));
+        }
+        if (voiceEvent.type === 'dv.input.transcription.completed') {
+          if (text) onUserUtterance?.(text);
+          setStatus('speaking');
+        } else {
+          setStatus('listening');
+        }
         break;
-      case 'dv.input.transcription.completed':
-        setUserTranscript(voiceEvent.transcript ?? '');
-        setStatus('speaking');
+      }
+      case 'dv.tool.call':
+        if (voiceEvent.toolCalls?.length) onToolCalls?.(voiceEvent.toolCalls);
         break;
       case 'dv.output.text.delta':
-        if (discardResponseRef.current) break;
-        setAssistantTranscript((previous) => `${previous}${voiceEvent.delta ?? ''}`);
+        if (discardResponseRef.current || !voiceEvent.delta) break;
+        {
+          const fresh = freshBubbleRef.current.assistant;
+          freshBubbleRef.current.assistant = false;
+          const delta = voiceEvent.delta;
+          setMessages((previous) => appendMessage(previous, 'assistant', delta, { fresh }));
+        }
         setStatus('speaking');
         break;
       case 'dv.output.audio.delta':
@@ -200,10 +273,12 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
         break;
       case 'dv.response.done':
         discardResponseRef.current = false;
+        freshBubbleRef.current.assistant = true;
         if (statusRef.current === 'speaking') setStatus('listening');
         break;
       case 'dv.response.canceled':
         discardResponseRef.current = false;
+        freshBubbleRef.current.assistant = true;
         onAudioClear();
         setStatus('listening');
         break;
@@ -237,6 +312,8 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
     onAudioClear,
     onAudioDone,
     onAudioReset,
+    onToolCalls,
+    onUserUtterance,
     scheduleReconnect,
     sendProtocolEvent,
     sendSessionStart,
@@ -257,8 +334,7 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
     reconnectAttemptRef.current = 0;
     activeConfigRef.current = config;
     setError(null);
-    setUserTranscript('');
-    setAssistantTranscript('');
+    setMessages([]);
     sendSessionStart('voice_start');
     return true;
   }, [clearReconnectTimer, isConnected, sendSessionStart]);
@@ -296,6 +372,11 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
     setStatus('listening');
   }, [onAudioClear, sendProtocolEvent, setStatus]);
 
+  /** Answers a `dv.tool.call`; the server drops answers to calls it did not issue. */
+  const sendToolResult = useCallback((callId: string, output: string) => {
+    sendProtocolEvent({ type: 'dv.tool.result', callId, output, requestId: `voice_tool_${Date.now()}` });
+  }, [sendProtocolEvent]);
+
   const close = useCallback(() => {
     clearReconnectTimer();
     onAudioReset();
@@ -307,16 +388,16 @@ export function useDoubaoVoiceSession({ onAudio, onAudioClear, onAudioReset, onA
   }, [clearReconnectTimer, onAudioReset, sendProtocolEvent, setStatus]);
 
   return {
-    assistantTranscript,
     cancel,
     close,
     error,
     isConnected,
+    messages,
     mute,
     sendAudio,
+    sendToolResult,
     start,
     status,
     unmute,
-    userTranscript,
   };
 }

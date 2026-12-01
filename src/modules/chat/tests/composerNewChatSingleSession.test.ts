@@ -48,7 +48,7 @@ const createRequests = (fetchMock: ReturnType<typeof vi.fn>) => fetchMock.mock.c
   .filter(([url, init]) => String(url) === '/api/providers/sessions' && (init as RequestInit | undefined)?.method === 'POST');
 
 const renderComposer = (initialSession: ProjectSession | null) => {
-  const sent: Array<{ type: string; sessionId?: string; content?: string }> = [];
+  const sent: Array<Record<string, unknown>> = [];
   const established: string[] = [];
   const view = renderHook(({ session }: { session: ProjectSession | null }) =>
     useChatComposerState({
@@ -64,7 +64,7 @@ const renderComposer = (initialSession: ProjectSession | null) => {
       isLoading: false,
       canAbortSession: false,
       tokenBudget: null,
-      sendMessage: (message) => { sent.push(message as { type: string }); },
+      sendMessage: (message) => { sent.push(message as Record<string, unknown>); },
       onSessionEstablished: (sessionId) => { established.push(sessionId); },
       scrollToBottom: () => undefined,
       addMessage: () => undefined,
@@ -176,6 +176,41 @@ test('submitting again while an attachment uploads sends the message once', asyn
     chatSends().map((message) => [message.sessionId, message.content]),
     [['session-existing', 'look at this']],
   );
+  assert.deepEqual(
+    (chatSends()[0]?.options as { attachments?: unknown[] } | undefined)?.attachments,
+    [{ name: 'shot.png', mimeType: 'image/png' }],
+  );
+});
+
+test('an attachment-only new chat creates a session and sends the uploaded attachment', async () => {
+  const { view, chatSends } = renderNewChat();
+  const file = new File(['text'], 'notes.txt', { type: 'text/plain' });
+
+  await act(async () => {
+    view.result.current.setAttachedFiles([file]);
+  });
+  await act(async () => {
+    void view.result.current.handleSubmit({ preventDefault: () => undefined } as never);
+  });
+
+  await act(async () => {
+    for (const pending of pendingUploads) {
+      pending.resolve(jsonResponse({
+        attachments: [{ name: 'notes.txt', path: '/assets/notes.txt', mimeType: 'text/plain' }],
+      }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  await releaseCreates();
+
+  const sent = chatSends()[0] as unknown as {
+    content?: string;
+    options?: { attachments?: Array<{ path: string }> };
+  };
+  assert.equal(sent.content, 'Please inspect the attached file(s) and respond.');
+  assert.deepEqual(sent.options?.attachments, [
+    { name: 'notes.txt', path: '/assets/notes.txt', mimeType: 'text/plain' },
+  ]);
 });
 
 test('a pending new chat does not hold up a submit in another session', async () => {

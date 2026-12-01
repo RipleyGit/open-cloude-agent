@@ -84,6 +84,8 @@ type ComposerPermissionMenuProps = {
   permissionModes: PermissionMode[];
   onSelectPermissionMode: (mode: PermissionMode) => void;
   providerLabel: string;
+  /** Keeps the mobile composer footer compact while desktop still shows the mode name when it fits. */
+  compactOnMobile?: boolean;
 };
 
 /**
@@ -95,6 +97,7 @@ function ComposerPermissionMenu({
   permissionModes,
   onSelectPermissionMode,
   providerLabel,
+  compactOnMobile = false,
 }: ComposerPermissionMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -133,7 +136,7 @@ function ComposerPermissionMenu({
           updateAnchor();
           setIsOpen((current) => !current);
         }}
-        className={`flex h-8 min-w-8 max-w-40 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors sm:max-w-48 ${isNameShown ? 'px-2' : 'w-8'} ${activeAppearance.trigger}`}
+        className={`flex h-8 min-w-8 max-w-40 shrink-0 items-center justify-center gap-1.5 rounded-lg border text-xs font-medium transition-colors sm:max-w-48 ${compactOnMobile ? (isNameShown ? 'w-8 px-0 sm:w-auto sm:px-2' : 'w-8') : (isNameShown ? 'px-2' : 'w-8')} ${activeAppearance.trigger}`}
         aria-haspopup="menu"
         aria-expanded={isOpen}
         // The mode name leads the accessible name, so what a screen reader
@@ -147,7 +150,7 @@ function ComposerPermissionMenu({
       >
         <ActiveIcon className="h-4 w-4 shrink-0" />
         {/* Named, not just drawn: the mode decides what the next message may change. */}
-        {isNameShown && <span className="truncate">{activeModeLabel}</span>}
+        {isNameShown && <span className={`${compactOnMobile ? 'hidden sm:inline ' : ''}truncate`}>{activeModeLabel}</span>}
       </button>
 
       {isOpen && anchor && createPortal(

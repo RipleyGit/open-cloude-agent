@@ -50,3 +50,18 @@ test('a wrapped footer packs its rows from the top on narrow screens', () => {
 
   assert.match(getByTestId('prompt-footer').className, /\bcontent-start\b/);
 });
+
+test('the mobile composer exposes a scrollable tool rail and fixed actions region', () => {
+  const { getByTestId } = render(
+    <PromptInputFooter data-testid="prompt-footer">
+      <div data-testid="tool-rail" className="chat-composer-tool-rail">
+        <div data-testid="tool-items" className="chat-composer-tool-items" />
+      </div>
+      <div data-testid="fixed-actions" className="chat-composer-fixed-actions" />
+    </PromptInputFooter>,
+  );
+
+  assert.match(getByTestId('tool-rail').className, /chat-composer-tool-rail/);
+  assert.match(getByTestId('tool-items').className, /chat-composer-tool-items/);
+  assert.match(getByTestId('fixed-actions').className, /chat-composer-fixed-actions/);
+});

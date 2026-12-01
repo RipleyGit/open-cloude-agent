@@ -189,6 +189,33 @@ test('drops audio of a canceled reply until the cancel is confirmed', () => {
   assert.equal(audio.flushes, 0);
 });
 
+test('recognition deltas carry the utterance so far, so the bubble shows it once', () => {
+  const { hook } = startReadySession();
+  voice({ type: 'dv.input.transcription.started' });
+  voice({ type: 'dv.input.transcription.delta', delta: '让' });
+  voice({ type: 'dv.input.transcription.delta', delta: '让 Agent 帮我' });
+  voice({ type: 'dv.input.transcription.delta', delta: '让 Agent 帮我看一下' });
+  assert.deepEqual(hook.result.current.messages.map((message) => message.text), ['让 Agent 帮我看一下']);
+});
+
+test('each utterance and each response gets its own bubble, and empty text never blanks one', () => {
+  const { hook } = startReadySession();
+  voice({ type: 'dv.input.transcription.started' });
+  voice({ type: 'dv.input.transcription.delta', delta: '帮我' });
+  voice({ type: 'dv.input.transcription.completed' });
+  // The user speaks again before Doubao answers.
+  voice({ type: 'dv.input.transcription.started' });
+  voice({ type: 'dv.input.transcription.completed', transcript: '看看 git 状态' });
+  voice({ type: 'dv.output.text.delta', delta: '好的。' });
+  voice({ type: 'dv.response.done' });
+  voice({ type: 'dv.output.text.delta', delta: '查好了。' });
+
+  assert.deepEqual(
+    hook.result.current.messages.map((message) => [message.role, message.text]),
+    [['user', '帮我'], ['user', '看看 git 状态'], ['assistant', '好的。'], ['assistant', '查好了。']],
+  );
+});
+
 test('re-sends a mute to the replacement session', () => {
   const { hook } = startReadySession();
   act(() => hook.result.current.mute());
@@ -196,4 +223,21 @@ test('re-sends a mute to the replacement session', () => {
   act(() => vi.advanceTimersByTime(500));
   voice({ type: 'dv.session.ready' });
   assert.deepEqual(protocolTypes(), ['dv.audio.mute', 'dv.audio.mute']);
+});
+
+test('builds subtitles as alternating user and assistant bubbles', () => {
+  const { hook } = startReadySession();
+  voice({ type: 'dv.input.transcription.started' });
+  voice({ type: 'dv.input.transcription.delta', delta: '你' });
+  voice({ type: 'dv.input.transcription.delta', delta: '你好' });
+  voice({ type: 'dv.input.transcription.completed', transcript: '你好。' });
+  voice({ type: 'dv.output.text.delta', delta: '你好，' });
+  voice({ type: 'dv.output.text.delta', delta: '有什么可以帮你？' });
+  voice({ type: 'dv.input.transcription.started' });
+  voice({ type: 'dv.input.transcription.delta', delta: '谢谢' });
+
+  assert.deepEqual(
+    hook.result.current.messages.map((message) => [message.role, message.text]),
+    [['user', '你好。'], ['assistant', '你好，有什么可以帮你？'], ['user', '谢谢']],
+  );
 });
