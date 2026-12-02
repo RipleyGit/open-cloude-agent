@@ -13,7 +13,6 @@ import ProjectSessionsList from '@/modules/project-sessions-panel/ProjectSession
 export type ProjectSessionsPanelProps = {
   selectedSession: ProjectSession | null;
   onSessionSelect: (session: SessionWithProvider) => void;
-  onNewSession: () => void;
   onSessionDelete?: (sessionId: string) => void;
   onRenameSession?: (projectName: string, sessionId: string, summary: string, provider: LLMProvider) => void;
   /** Reveals the sidebar project that owns a row; one handler per row because the list spans projects. */
@@ -42,7 +41,6 @@ export type ProjectSessionsPanelProps = {
 function ProjectSessionsPanel({
   selectedSession,
   onSessionSelect,
-  onNewSession,
   onSessionDelete,
   onRenameSession,
   onLocateProject,
@@ -77,6 +75,7 @@ function ProjectSessionsPanel({
     hasMore,
     isLoading: isSessionsLoading,
     loadMore,
+    refresh,
   } = useGlobalSessions();
 
   const close = useCallback(() => {
@@ -147,6 +146,19 @@ function ProjectSessionsPanel({
     },
     [isMobile, onLocateProject],
   );
+
+  // The panel is collapsed into a handle rather than unmounted, so the feed
+  // behind it is only read once, at mount: reopen it after a session was created
+  // elsewhere and the list would still show the stale rows. Re-reading when it
+  // becomes visible mirrors the sidebar's Conversations tab, which refetches when
+  // its tab opens. Rows already loaded stay on screen while the request runs, so
+  // the list does not flash back to a skeleton.
+  useEffect(() => {
+    if (!isPanelVisible) {
+      return undefined;
+    }
+    refresh();
+  }, [isPanelVisible, refresh]);
 
   // Clicking outside an unpinned panel closes it — the chat window, or any
   // blank area of the workspace. That is what makes the panel feel transient:
@@ -233,7 +245,6 @@ function ProjectSessionsPanel({
         attentionSessionIds={attentionSessionIds}
         isLoading={isSessionsLoading}
         onSessionSelect={handleSessionItemSelect}
-        onNewSession={onNewSession}
         onSessionDelete={onSessionDelete}
         onLoadMore={loadMore}
         onRenameSession={onRenameSession}

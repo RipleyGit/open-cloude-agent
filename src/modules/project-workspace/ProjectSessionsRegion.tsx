@@ -1,7 +1,6 @@
 import { memo, useCallback } from 'react';
 
 import {
-  useProjectCommandState,
   useProjectMainState,
   useProjectSidebarState,
 } from '@/modules/project-workspace/context/ProjectsStateContext';
@@ -13,25 +12,13 @@ import type { SessionWithProvider } from '@/shared/types';
  * Rendered by ProjectWorkspaceShell to bind workspace project state to the ProjectSessionsPanel.
  *
  * The panel lists sessions from every project, so it fetches them itself; this
- * region only binds the workspace actions: opening a session, starting a new
- * one in the current project, renaming, deleting and revealing a row's project.
+ * region only binds the workspace actions: opening a session, renaming, deleting
+ * and revealing a row's project. Starting a new session lives in the sidebar's
+ * Conversations tab, which is where the project it belongs to is already named.
  */
 function ProjectSessionsRegion() {
-  const { selectedProject, selectedSession, renameSession } = useProjectMainState();
-  const { handleNewSession } = useProjectCommandState();
+  const { selectedSession, renameSession } = useProjectMainState();
   const { setSidebarOpen, sidebarSharedProps } = useProjectSidebarState();
-
-  const activeProject = sidebarSharedProps.projects.find(
-    (p) => p.projectId === selectedProject?.projectId,
-  ) ?? selectedProject;
-
-  // "New session" always starts in the project the workspace has open — the
-  // only project the button has a single unambiguous meaning for.
-  const handleTriggerNewSession = useCallback(() => {
-    if (activeProject) {
-      handleNewSession(activeProject);
-    }
-  }, [activeProject, handleNewSession]);
 
   // "Locate project" sends the user to the project behind the row that was
   // clicked. The expansion state is private to the sidebar module, so the
@@ -61,7 +48,6 @@ function ProjectSessionsRegion() {
     <ProjectSessionsPanel
       selectedSession={selectedSession}
       onSessionSelect={handleSessionSelect}
-      onNewSession={handleTriggerNewSession}
       onSessionDelete={sidebarSharedProps.onSessionDelete}
       onRenameSession={renameSession}
       onLocateProject={handleLocateProject}

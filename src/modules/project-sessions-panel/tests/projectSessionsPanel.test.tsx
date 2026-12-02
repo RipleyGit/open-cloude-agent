@@ -186,9 +186,8 @@ describe('ProjectSessionsList', () => {
     },
   ];
 
-  it('renders session items with their project labels, the bulk-select entry and a bottom new-session button', () => {
+  it('renders session items with their project labels and the bulk-select entry', () => {
     const onSelect = vi.fn();
-    const onNew = vi.fn();
 
     render(
       <ProjectSessionsList
@@ -200,7 +199,6 @@ describe('ProjectSessionsList', () => {
         backgroundSessionIds={new Set()}
         isLoading={false}
         onSessionSelect={onSelect}
-        onNewSession={onNew}
       />,
     );
 
@@ -211,8 +209,9 @@ describe('ProjectSessionsList', () => {
     expect(screen.getByText('Design Tools')).toBeDefined();
     // Shared bulk-select toolbar entry (same key the sidebar renders).
     expect(screen.getByText('sessions.select')).toBeDefined();
-    // Bottom new-session button is the list's primary entry now.
-    expect(screen.getAllByText('新建会话').length).toBeGreaterThan(0);
+    // The create entry moved to the sidebar's Conversations tab, so the panel
+    // list no longer offers it in any of its states.
+    expect(screen.queryByText('新建会话')).toBeNull();
   });
 
   it('renders sessions with the most recent activity first', () => {
@@ -247,7 +246,6 @@ describe('ProjectSessionsList', () => {
         backgroundSessionIds={new Set()}
         isLoading={false}
         onSessionSelect={vi.fn()}
-        onNewSession={vi.fn()}
       />,
     );
 
@@ -267,7 +265,6 @@ describe('ProjectSessionsList', () => {
         backgroundSessionIds={new Set()}
         isLoading={false}
         onSessionSelect={vi.fn()}
-        onNewSession={vi.fn()}
       />,
     );
 
@@ -297,7 +294,6 @@ describe('ProjectSessionsList', () => {
         backgroundSessionIds={new Set()}
         isLoading={false}
         onSessionSelect={vi.fn()}
-        onNewSession={vi.fn()}
         onSessionDelete={onSessionDelete}
       />,
     );
@@ -328,7 +324,6 @@ describe('ProjectSessionsList', () => {
         backgroundSessionIds={new Set()}
         isLoading={false}
         onSessionSelect={vi.fn()}
-        onNewSession={vi.fn()}
       />,
     );
 
@@ -545,7 +540,6 @@ describe('ProjectSessionsPanel', () => {
   const panelProps = {
     selectedSession: null,
     onSessionSelect: vi.fn(),
-    onNewSession: vi.fn(),
   };
 
   afterEach(() => {

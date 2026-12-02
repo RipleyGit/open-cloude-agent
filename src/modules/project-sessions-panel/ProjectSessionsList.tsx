@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { MessageSquareDashed, Plus, RotateCw, Search, X } from 'lucide-react';
+import { MessageSquareDashed, RotateCw, Search, X } from 'lucide-react';
 
 import { api } from '@/shared/api';
 import { Button, SessionBulkToolbar } from '@/shared/ui';
@@ -18,7 +18,6 @@ type ProjectSessionsListProps = {
   attentionSessionIds?: ReadonlySet<string>;
   isLoading: boolean;
   onSessionSelect: (session: SessionWithProvider) => void;
-  onNewSession: () => void;
   onSessionDelete?: (sessionId: string) => void;
   onLoadMore?: () => void;
   onRenameSession?: (projectName: string, sessionId: string, summary: string, provider: LLMProvider) => void;
@@ -74,7 +73,6 @@ export default function ProjectSessionsList({
   attentionSessionIds = new Set<string>(),
   isLoading,
   onSessionSelect,
-  onNewSession,
   onSessionDelete,
   onLoadMore,
   onRenameSession,
@@ -355,20 +353,6 @@ export default function ProjectSessionsList({
               </div>
             )}
 
-            {/* Bottom new-session button — the list's primary entry once the
-                header button is gone. Shown whenever there are sessions (the
-                empty-no-sessions state keeps its own). */}
-            <div className="pt-1">
-              <Button
-                variant="default"
-                size="sm"
-                onClick={onNewSession}
-                className="h-8 w-full justify-center gap-1.5 bg-primary text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>新建会话</span>
-              </Button>
-            </div>
           </>
         ) : searchQuery ? (
           <div className="p-6 text-center text-xs text-muted-foreground">
@@ -381,30 +365,12 @@ export default function ProjectSessionsList({
             >
               清空搜索条件
             </Button>
-            <Button
-              variant="default"
-              size="sm"
-              onClick={onNewSession}
-              className="mt-3 h-8 w-full justify-center gap-1.5 bg-primary text-xs font-medium text-primary-foreground hover:bg-primary/90"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新建会话</span>
-            </Button>
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center p-8 text-center text-muted-foreground">
             <MessageSquareDashed className="mb-2 h-7 w-7 opacity-40 text-muted-foreground" />
             <p className="text-xs font-medium text-foreground">暂无会话</p>
             <p className="mt-1 text-[11px]">还没有会话记录</p>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onNewSession}
-              className="mt-3 h-7 px-3 text-xs gap-1 border-primary/30 text-primary hover:bg-primary/10"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>新建会话</span>
-            </Button>
           </div>
         )}
       </div>
