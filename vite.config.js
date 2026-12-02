@@ -40,7 +40,7 @@ export default defineConfig(({ mode }) => {
       // The development server is exposed through the project's HTTPS reverse
       // proxy during remote device testing. Keep Vite's host allowlist enabled
       // and admit only that known development hostname.
-      allowedHosts: ['mac.bleem.site'],
+      allowedHosts: ['mac.bleem.site','pavel.bleem.site','agent.bleem.site'],
       proxy: {
         '/api': `http://${proxyHost}:${serverPort}`,
         '/ws': {
