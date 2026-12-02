@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -7,6 +7,7 @@ import ProjectSessionsHeader from '@/modules/project-sessions-panel/ProjectSessi
 import ProjectSessionsList from '@/modules/project-sessions-panel/ProjectSessionsList';
 import ProjectSessionsPanel from '@/modules/project-sessions-panel/ProjectSessionsPanel';
 import ProjectSessionRow from '@/modules/project-sessions-panel/ProjectSessionRow';
+import { api } from '@/shared/api';
 import type { GlobalSessionEntry, SessionWithProvider } from '@/shared/types';
 
 // The panel branches on viewport width: docked column on desktop, drawer on
@@ -42,6 +43,8 @@ vi.mock('@/shared/api', () => ({
     recentConversations: vi.fn(() =>
       Promise.resolve({
         ok: true,
+        // Read at response time so a suite can add rows just before it renders
+        // or reopens the panel.
         json: async () => ({
           data: {
             conversations: recentConversations.rows,
@@ -628,6 +631,39 @@ describe('ProjectSessionsPanel', () => {
       fireEvent.click(screen.getByTitle('收起会话列表'));
       expect(screen.queryByRole('complementary', { name: '项目会话列表' })).toBeNull();
       expect(screen.getByRole('button', { name: '展开会话列表' })).toBeDefined();
+    });
+
+    it('re-reads the feed when it opens, so sessions created after the first mount show up', async () => {
+      const fetchRecent = vi.mocked(api.recentConversations);
+      recentConversations.rows = [];
+
+      render(<ProjectSessionsPanel {...panelProps} />);
+      await waitFor(() => expect(fetchRecent).toHaveBeenCalledTimes(1));
+
+      // The panel collapses into a handle instead of unmounting, so its feed
+      // stays mounted too. Without a re-read on open the rows the first fetch
+      // returned are all it ever shows.
+      fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
+      await waitFor(() => expect(fetchRecent).toHaveBeenCalledTimes(2));
+
+      recentConversations.rows = [
+        {
+          sessionId: 'sess-new',
+          provider: 'claude',
+          projectId: 'proj-1',
+          projectDisplayName: 'My Workspace',
+          sessionTitle: 'Newest session',
+          lastActivity: '2026-11-04T12:00:00Z',
+        },
+      ];
+
+      // Closing and reopening is a user-visible open, so it re-reads as well.
+      fireEvent.pointerDown(document.body);
+      expect(screen.queryByRole('complementary', { name: '项目会话列表' })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: '展开会话列表' }));
+      await waitFor(() => expect(fetchRecent).toHaveBeenCalledTimes(3));
+      await waitFor(() => expect(screen.getByText('Newest session')).toBeDefined());
     });
 
     it('keeps a pinned panel open when the chat beside it is clicked', () => {

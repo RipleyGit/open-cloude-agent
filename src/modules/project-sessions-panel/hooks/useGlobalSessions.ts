@@ -84,7 +84,10 @@ export function useGlobalSessions() {
     void fetchPage(entries.length, true);
   }, [entries.length, fetchPage]);
 
-  const retry = useCallback(() => {
+  // Re-reads the first page from the top. The panel stays mounted while
+  // collapsed, so without this its rows stay frozen at the first mount — the
+  // same refresh-on-open the sidebar gives its Conversations tab.
+  const refresh = useCallback(() => {
     void fetchPage(0, false);
   }, [fetchPage]);
 
@@ -96,7 +99,7 @@ export function useGlobalSessions() {
     isLoadingMore,
     hasError,
     loadMore,
-    retry,
+    refresh,
   };
 }
 
