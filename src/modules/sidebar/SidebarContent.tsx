@@ -254,6 +254,15 @@ export default function SidebarContent({
     }
   };
 
+  // The tab's own create entry: a new session belongs to the project this tab
+  // lists. It lands on the chat pane's provider/model picker, which is what
+  // gives the user their first turn.
+  const handleConversationsCreateSession = () => {
+    if (conversationsProject) {
+      projectListProps.onNewSession(conversationsProject);
+    }
+  };
+
   return (
     <div
       className="flex h-full flex-col bg-background/80 backdrop-blur-sm md:w-full md:select-none"
@@ -459,6 +468,7 @@ export default function SidebarContent({
             onConversationSelect={onConversationResultClick}
             onLoadMore={handleConversationsLoadMore}
             onRetry={handleConversationsLoadMore}
+            onCreateSession={handleConversationsCreateSession}
             t={t}
           />
         ) : searchMode === 'running' ? (

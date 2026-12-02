@@ -1,5 +1,5 @@
-import { Loader2, MessageSquare } from 'lucide-react';
-import type { MouseEvent } from 'react';
+import { Loader2, MessageSquare, Plus } from 'lucide-react';
+import type { MouseEvent, ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 
 import { Button, LLMProviderLogo, SessionOptions, Tooltip } from '@/shared/ui';
@@ -28,6 +28,12 @@ type SidebarRecentConversationsProps = {
   ) => void;
   onLoadMore: () => void;
   onRetry: () => void;
+  /**
+   * Starts a new session in the project this tab lists. Omitted when the tab has
+   * no project to create one in, so an empty workspace hides the entry instead
+   * of guessing a project.
+   */
+  onCreateSession?: () => void;
   t: TFunction;
 };
 
@@ -47,7 +53,14 @@ function RecentConversationSkeleton() {
   );
 }
 
-/** Rendered by SidebarContent in the recents search mode to list recently active sessions across all projects. */
+/**
+ * Rendered by SidebarContent in the recents search mode to list recently active
+ * sessions across all projects.
+ *
+ * The tab's header and its create entry sit above a single computed body, so
+ * the loading, error, empty and populated states cannot drift apart: the empty
+ * state is exactly where a user still needs the entry.
+ */
 export default function SidebarRecentConversations({
   conversations,
   total,
@@ -61,14 +74,16 @@ export default function SidebarRecentConversations({
   onConversationSelect,
   onLoadMore,
   onRetry,
+  onCreateSession,
   t,
 }: SidebarRecentConversationsProps) {
-  if (isLoading && conversations.length === 0) {
-    return <RecentConversationSkeleton />;
-  }
+  const isEmptyState = conversations.length === 0;
+  let body: ReactNode;
 
-  if (hasError && conversations.length === 0) {
-    return (
+  if (isLoading && isEmptyState) {
+    body = <RecentConversationSkeleton />;
+  } else if (hasError && isEmptyState) {
+    body = (
       <div className="px-4 py-10 text-center">
         <MessageSquare className="mx-auto mb-3 h-6 w-6 text-muted-foreground" />
         <p className="text-sm font-medium text-foreground">
@@ -79,10 +94,8 @@ export default function SidebarRecentConversations({
         </Button>
       </div>
     );
-  }
-
-  if (conversations.length === 0) {
-    return (
+  } else if (isEmptyState) {
+    body = (
       <div className="px-4 py-10 text-center">
         <MessageSquare className="mx-auto mb-3 h-6 w-6 text-muted-foreground" />
         <p className="text-sm font-medium text-foreground">
@@ -93,17 +106,8 @@ export default function SidebarRecentConversations({
         </p>
       </div>
     );
-  }
-
-  return (
-    <div className="px-1" data-testid="recent-conversations-list">
-      <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">
-        <span className="text-[11px] font-medium text-muted-foreground">
-          {t('recent.title', 'Recent conversations')}
-        </span>
-        <span className="text-[10px] tabular-nums text-muted-foreground/70">{total}</span>
-      </div>
-
+  } else {
+    body = (
       <div className="space-y-0.5">
         {conversations.map((conversation) => {
           const isSelected = String(selectedSession?.id ?? '') === conversation.sessionId;
@@ -236,21 +240,51 @@ export default function SidebarRecentConversations({
             </div>
           );
         })}
+
+        {hasMore && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-1 h-8 w-full text-xs text-muted-foreground"
+            onClick={onLoadMore}
+            disabled={isLoadingMore}
+          >
+            {isLoadingMore
+              ? t('recent.loadingMore', 'Loading more...')
+              : t('recent.loadMore', 'Load older conversations')}
+          </Button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div className="px-1" data-testid="recent-conversations-list">
+      <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5">
+        <span className="text-[11px] font-medium text-muted-foreground">
+          {t('recent.title', 'Recent conversations')}
+        </span>
+        <span className="text-[10px] tabular-nums text-muted-foreground/70">{total}</span>
       </div>
 
-      {hasMore && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mt-1 h-8 w-full text-xs text-muted-foreground"
-          onClick={onLoadMore}
-          disabled={isLoadingMore}
-        >
-          {isLoadingMore
-            ? t('recent.loadingMore', 'Loading more...')
-            : t('recent.loadMore', 'Load older conversations')}
-        </Button>
-      )}
+      {/* The create entry moved here out of the workspace's session panel, so it
+          stays reachable above whichever body renders below — including the
+          empty one, where it is the only way to start the first session. */}
+      {onCreateSession ? (
+        <div className="px-1 pb-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={onCreateSession}
+            className="h-7 w-full justify-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建会话</span>
+          </Button>
+        </div>
+      ) : null}
+
+      {body}
     </div>
   );
 }
